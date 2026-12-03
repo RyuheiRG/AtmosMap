@@ -1,140 +1,153 @@
-"""Endpoints CRUD de gestión de usuarios y asignación de roles (RF-10.2, RF-10.3)."""
+"""Endpoints CRUD Usuarios (Módulo A - Ryoko, solo administrador).
 
-import uuid
+GET    /api/v1/usuarios
+POST   /api/v1/usuarios
+PATCH  /api/v1/usuarios/{id}
+DELETE /api/v1/usuarios/{id}
+"""
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.database import get_db
-from app.core.security import hash_password, require_roles
-from app.models.usuario import Rol, Usuario
-from app.schemas.common import MessageResponse
-from app.schemas.usuario import UsuarioCreate, UsuarioOut, UsuarioUpdate
+from app.core.database import get_async_session
+from app.core.security import RequireAdmin, crear_hash_password
+from app.models.usuarios import Usuario
+from app.schemas.usuarios import UsuarioCreate, UsuarioListOut, UsuarioOut, UsuarioUpdate
 
 router = APIRouter(prefix="/usuarios", tags=["Usuarios"])
 
 
-@router.get("", response_model=list[UsuarioOut])
+@router.get("", response_model=list[UsuarioListOut])
 async def listar_usuarios(
-    _: Usuario = Depends(require_roles("administrador")),
-    db: AsyncSession = Depends(get_db),
-) -> list[UsuarioOut]:
-    """Lista todos los usuarios registrados (solo administrador)."""
+    db: AsyncSession = Depends(get_async_session),
+    _: Usuario = Depends(RequireAdmin),
+):
+    """Lista todos los usuarios (solo administrador)."""
     result = await db.execute(select(Usuario).order_by(Usuario.creado_en.desc()))
     usuarios = result.scalars().all()
-    return [UsuarioOut.from_orm_user(u) for u in usuarios]
+    return [UsuarioListOut.model_validate(u) for u in usuarios]
 
 
 @router.post("", response_model=UsuarioOut, status_code=status.HTTP_201_CREATED)
 async def crear_usuario(
-    payload: UsuarioCreate,
-    _: Usuario = Depends(require_roles("administrador")),
-    db: AsyncSession = Depends(get_db),
-) -> UsuarioOut:
-    """Crea un nuevo usuario y le asigna un rol RBAC (solo administrador)."""
-    email_norm = payload.email.lower().strip()
-    existing = await db.execute(select(Usuario).where(Usuario.email == email_norm))
-    if existing.scalar_one_or_none() is not None:
+    data: UsuarioCreate,
+    db: AsyncSession = Depends(get_async_session),
+    _: Usuario = Depends(RequireAdmin),
+):
+    """Crea un nuevo usuario (solo administrador)."""
+    # Verificar email único
+    result = await db.execute(select(Usuario).where(Usuario.email == data.email))
+    if result.scalar_one_or_none():
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Ya existe un usuario registrado con el correo '{email_norm}'.",
+            detail=f"El email '{data.email}' ya está registrado.",
         )
 
-    rol_res = await db.execute(select(Rol).where(Rol.nombre == payload.rol))
-    rol_obj = rol_res.scalar_one_or_none()
-    if rol_obj is None:
+    # Verificar rol existe
+    from app.models.roles import Rol
+    result = await db.execute(select(Rol).where(Rol.nombre == data.rol))
+    rol = result.scalar_one_or_none()
+    if not rol:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"El rol '{payload.rol}' no existe en la base de datos.",
+            detail=f"Rol '{data.rol}' no existe.",
         )
 
-    nuevo_usuario = Usuario(
-        nombre_completo=payload.nombre_completo.strip(),
-        email=email_norm,
-        password_hash=hash_password(payload.password),
-        rol_id=rol_obj.id,
+    usuario = Usuario(
+        nombre_completo=data.nombre_completo,
+        email=data.email,
+        password_hash=crear_hash_password(data.password),
+        rol_id=rol.id,
         activo=True,
     )
-    db.add(nuevo_usuario)
+    db.add(usuario)
     await db.commit()
-    await db.refresh(nuevo_usuario)
-    return UsuarioOut.from_orm_user(nuevo_usuario)
+    await db.refresh(usuario, ["rol"])
+    return UsuarioOut.model_validate(usuario)
 
 
 @router.patch("/{usuario_id}", response_model=UsuarioOut)
 async def actualizar_usuario(
-    usuario_id: uuid.UUID,
-    payload: UsuarioUpdate,
-    _: Usuario = Depends(require_roles("administrador")),
-    db: AsyncSession = Depends(get_db),
-) -> UsuarioOut:
-    """Actualiza nombre, correo, rol, estado activo o contraseña de un usuario."""
-    result = await db.execute(select(Usuario).where(Usuario.id == usuario_id))
+    usuario_id: str,
+    data: UsuarioUpdate,
+    db: AsyncSession = Depends(get_async_session),
+    _: Usuario = Depends(RequireAdmin),
+):
+    """Actualiza un usuario (solo administrador)."""
+    from uuid import UUID
+
+    try:
+        uid = UUID(usuario_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="ID de usuario inválido.")
+
+    result = await db.execute(select(Usuario).where(Usuario.id == uid))
     usuario = result.scalar_one_or_none()
-    if usuario is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Usuario no encontrado.",
+    if not usuario:
+        raise HTTPException(status_code=404, detail="Usuario no encontrado.")
+
+    # No permitir desactivar al último admin (opcional, seguridad extra)
+    if data.activo is False and usuario.rol.nombre == "administrador":
+        # Verificar si hay otros admins activos
+        result = await db.execute(
+            select(Usuario).where(Usuario.rol_id == usuario.rol_id, Usuario.activo == True, Usuario.id != uid)
         )
-
-    if payload.email is not None:
-        email_norm = payload.email.lower().strip()
-        dup = await db.execute(
-            select(Usuario).where(Usuario.email == email_norm, Usuario.id != usuario_id)
-        )
-        if dup.scalar_one_or_none() is not None:
+        if not result.scalar_one_or_none():
             raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"El correo '{email_norm}' ya está en uso por otro usuario.",
+                status_code=400,
+                detail="No se puede desactivar el último administrador activo.",
             )
-        usuario.email = email_norm
 
-    if payload.nombre_completo is not None:
-        usuario.nombre_completo = payload.nombre_completo.strip()
+    # Actualizar campos
+    update_data = data.model_dump(exclude_unset=True)
+    if "password" in update_data:
+        update_data["password_hash"] = crear_hash_password(update_data.pop("password"))
+    if "rol" in update_data:
+        result = await db.execute(select(Rol).where(Rol.nombre == update_data["rol"]))
+        rol = result.scalar_one_or_none()
+        if not rol:
+            raise HTTPException(status_code=400, detail=f"Rol '{update_data['rol']}' no existe.")
+        update_data["rol_id"] = rol.id
+        del update_data["rol"]
 
-    if payload.rol is not None:
-        rol_res = await db.execute(select(Rol).where(Rol.nombre == payload.rol))
-        rol_obj = rol_res.scalar_one_or_none()
-        if rol_obj is None:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"El rol '{payload.rol}' no es válido.",
-            )
-        usuario.rol_id = rol_obj.id
-
-    if payload.activo is not None:
-        usuario.activo = payload.activo
-
-    if payload.password is not None:
-        usuario.password_hash = hash_password(payload.password)
+    for field, value in update_data.items():
+        setattr(usuario, field, value)
 
     await db.commit()
-    await db.refresh(usuario)
-    return UsuarioOut.from_orm_user(usuario)
+    await db.refresh(usuario, ["rol"])
+    return UsuarioOut.model_validate(usuario)
 
 
-@router.delete("/{usuario_id}", response_model=MessageResponse)
+@router.delete("/{usuario_id}", status_code=status.HTTP_200_OK)
 async def desactivar_usuario(
-    usuario_id: uuid.UUID,
-    current_user: Usuario = Depends(require_roles("administrador")),
-    db: AsyncSession = Depends(get_db),
-) -> MessageResponse:
-    """Desactiva un usuario sin eliminar su historial de auditoría."""
-    if usuario_id == current_user.id:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No puedes desactivar tu propia cuenta mientras tienes sesión activa.",
-        )
+    usuario_id: str,
+    db: AsyncSession = Depends(get_async_session),
+    _: Usuario = Depends(RequireAdmin),
+):
+    """Desactiva un usuario (soft delete, solo administrador)."""
+    from uuid import UUID
 
-    result = await db.execute(select(Usuario).where(Usuario.id == usuario_id))
+    try:
+        uid = UUID(usuario_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="ID de usuario inválido.")
+
+    result = await db.execute(select(Usuario).where(Usuario.id == uid))
     usuario = result.scalar_one_or_none()
-    if usuario is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Usuario no encontrado.",
+    if not usuario:
+        raise HTTPException(status_code=404, detail="Usuario no encontrado.")
+
+    if usuario.rol.nombre == "administrador":
+        result = await db.execute(
+            select(Usuario).where(Usuario.rol_id == usuario.rol_id, Usuario.activo == True, Usuario.id != uid)
         )
+        if not result.scalar_one_or_none():
+            raise HTTPException(
+                status_code=400,
+                detail="No se puede desactivar el último administrador activo.",
+            )
 
     usuario.activo = False
     await db.commit()
-    return MessageResponse(detail="Usuario desactivado correctamente.")
+    return {"detail": "Usuario desactivado correctamente."}

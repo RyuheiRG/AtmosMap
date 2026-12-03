@@ -1,137 +1,156 @@
-"""Seguridad JWT, hashing bcrypt y dependencias RBAC."""
+"""Seguridad: JWT, bcrypt y control de acceso basado en roles (RBAC).
+
+Este archivo es de propiedad exclusiva de Ryoko (Módulo A).
+No modificarlo sin aprobación.
+"""
 
 from datetime import datetime, timedelta, timezone
-from typing import Callable
-import uuid
+from typing import Annotated
 
 import bcrypt
-import jwt
 from fastapi import Depends, HTTPException, status
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select
+from fastapi.security import OAuth2PasswordBearer
+from jose import JWTError, jwt
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.core.database import get_db
-from app.models.usuario import Usuario
+from app.core.database import get_async_session
+from app.models.usuarios import Usuario
 
 settings = get_settings()
-bearer_scheme = HTTPBearer(auto_error=False)
 
-ROLES_VALIDOS = (
-    "administrador",
-    "tecnico_ambiental",
-    "analista_ambiental",
-    "usuario_consulta",
-)
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl=f"{settings.API_V1_PREFIX}/auth/login")
 
 
-def hash_password(password: str) -> str:
-    """Genera un hash bcrypt compatible con pgcrypto."""
+def crear_hash_password(password: str) -> str:
+    """Genera hash bcrypt compatible con pgcrypto (gen_salt('bf', 10)).
+
+    El seed.sql usa: crypt('password', gen_salt('bf', 10))
+    bcrypt.hashpw con rounds=10 produce hashes $2b$10$... compatibles.
+    """
+    password_bytes = password.encode("utf-8")
     salt = bcrypt.gensalt(rounds=10)
-    return bcrypt.hashpw(password.encode("utf-8"), salt).decode("utf-8")
+    hash_bytes = bcrypt.hashpw(password_bytes, salt)
+    return hash_bytes.decode("utf-8")
 
 
-def verify_password(plain_password: str, hashed_password: str) -> bool:
-    """Verifica una contraseña en texto plano contra su hash bcrypt."""
+def verificar_password(password: str, password_hash: str) -> bool:
+    """Verifica contraseña contra hash bcrypt."""
     try:
         return bcrypt.checkpw(
-            plain_password.encode("utf-8"),
-            hashed_password.encode("utf-8"),
+            password.encode("utf-8"), password_hash.encode("utf-8")
         )
-    except ValueError:
+    except (ValueError, TypeError):
         return False
 
 
-def create_access_token(user_id: uuid.UUID, rol: str) -> str:
-    """Genera un token JWT firmado con expiración configurada en UTC."""
-    now = datetime.now(timezone.utc)
-    expire = now + timedelta(minutes=settings.JWT_EXPIRE_MINUTES)
-    payload = {
-        "sub": str(user_id),
-        "rol": rol,
-        "iat": int(now.timestamp()),
-        "exp": int(expire.timestamp()),
-    }
-    return jwt.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
-
-
-def decode_access_token(token: str) -> dict:
-    """Decodifica y valida un token JWT."""
-    try:
-        return jwt.decode(
-            token,
-            settings.JWT_SECRET,
-            algorithms=[settings.JWT_ALGORITHM],
+def crear_access_token(data: dict, expires_delta: timedelta | None = None) -> str:
+    """Crea JWT access token con expiración."""
+    to_encode = data.copy()
+    if expires_delta:
+        expire = datetime.now(timezone.utc) + expires_delta
+    else:
+        expire = datetime.now(timezone.utc) + timedelta(
+            minutes=settings.JWT_EXPIRE_MINUTES
         )
-    except jwt.ExpiredSignatureError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="El token de sesión ha expirado.",
-        ) from exc
-    except jwt.InvalidTokenError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token de autenticación inválido.",
-        ) from exc
+    to_encode.update({"exp": expire})
+    encoded_jwt = jwt.encode(
+        to_encode, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM
+    )
+    return encoded_jwt
 
 
-async def get_current_user(
-    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
-    db: AsyncSession = Depends(get_db),
+def decodificar_token(token: str) -> dict:
+    """Decodifica y valida JWT, lanza HTTPException si falla."""
+    try:
+        payload = jwt.decode(
+            token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM]
+        )
+        return payload
+    except JWTError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token inválido o expirado.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
+async def obtener_usuario_actual(
+    token: Annotated[str, Depends(oauth2_scheme)],
+    db: Annotated[AsyncSession, Depends(get_async_session)],
 ) -> Usuario:
-    """Obtiene el usuario autenticado a partir del encabezado Authorization Bearer."""
-    if credentials is None or credentials.scheme.lower() != "bearer":
+    """Dependencia FastAPI: obtiene usuario autenticado desde JWT."""
+    payload = decodificar_token(token)
+    user_id: str | None = payload.get("sub")
+    if user_id is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Se requiere token de autenticación Bearer.",
+            detail="Token inválido: falta identificador de usuario.",
+            headers={"WWW-Authenticate": "Bearer"},
         )
 
-    payload = decode_access_token(credentials.credentials)
-    sub = payload.get("sub")
-    if not sub:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="El token no contiene identificador de usuario.",
-        )
+    from sqlalchemy import select
 
-    try:
-        user_uuid = uuid.UUID(sub)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Identificador de usuario inválido en el token.",
-        ) from exc
-
-    result = await db.execute(select(Usuario).where(Usuario.id == user_uuid))
+    result = await db.execute(select(Usuario).where(Usuario.id == user_id))
     usuario = result.scalar_one_or_none()
 
     if usuario is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Usuario no encontrado.",
+            headers={"WWW-Authenticate": "Bearer"},
         )
+
     if not usuario.activo:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="La cuenta de usuario está desactivada.",
+            detail="Usuario inactivo.",
         )
 
     return usuario
 
 
-def require_roles(*allowed_roles: str) -> Callable:
-    """Dependencia RBAC que restringe el acceso a los roles indicados."""
+def require_roles(*allowed_roles: str):
+    """Factory de dependencia FastAPI para RBAC.
 
-    async def _role_checker(
-        current_user: Usuario = Depends(get_current_user),
+    Uso:
+        @router.get("/admin-only", dependencies=[Depends(require_roles("administrador"))])
+        @router.post("/tecnico", dependencies=[Depends(require_roles("administrador", "tecnico_ambiental"))])
+
+    Verifica que el usuario autenticado tenga uno de los roles permitidos.
+    Los roles deben coincidir exactamente con `roles.nombre` en snake_case:
+    'administrador', 'tecnico_ambiental', 'analista_ambiental', 'usuario_consulta'.
+    """
+
+    async def role_checker(
+        usuario: Annotated[Usuario, Depends(obtener_usuario_actual)],
+        db: Annotated[AsyncSession, Depends(get_async_session)],
     ) -> Usuario:
-        user_role = current_user.rol.nombre if current_user.rol else ""
-        if user_role not in allowed_roles:
+        from sqlalchemy import select
+
+        # Cargar rol si no está cargado (relación lazy por defecto)
+        if usuario.rol is None:
+            from app.models.roles import Rol
+
+            result = await db.execute(
+                select(Rol).where(Rol.id == usuario.rol_id)
+            )
+            usuario.rol = result.scalar_one_or_none()
+
+        if usuario.rol is None or usuario.rol.nombre not in allowed_roles:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"No tienes permisos para realizar esta acción (rol requerido: {', '.join(allowed_roles)}).",
+                detail=f"Acceso denegado. Se requiere uno de: {', '.join(allowed_roles)}",
             )
-        return current_user
+        return usuario
 
-    return _role_checker
+    return role_checker
+
+
+# Alias común para legibilidad en endpoints
+RequireAdmin = Depends(require_roles("administrador"))
+RequireTecnicoOrAdmin = Depends(require_roles("administrador", "tecnico_ambiental"))
+RequireAnalistaOrAbove = Depends(
+    require_roles("administrador", "tecnico_ambiental", "analista_ambiental")
+)
+RequireAnyAuth = Depends(obtener_usuario_actual)
