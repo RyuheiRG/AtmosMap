@@ -1,7 +1,7 @@
 import './style.css';
 import {
   API_BASE, apiConfigurada, ApiError, haySesion, usuarioGuardado,
-  login, logout, getMe, getEstaciones, getPuntosGeograficos, getZonas,
+  login, logout, getMe, getTodasEstaciones, getPuntosGeograficos, getZonas,
   getUmbrales, getDEMs, getMediciones, getInterpolacion, getZonasCriticas,
   getHistorialEstacion, getHistorialDetallado, cargarDEMDelServidor, subirDEM,
   cambiarPassword,
@@ -313,7 +313,7 @@ async function cargarDemo() {
 async function cargarAPI() {
   st.fuente = 'api';
   const resultados = await Promise.allSettled([
-    getEstaciones(),
+    getTodasEstaciones(),
     getPuntosGeograficos(),
     getZonas(),
     getUmbrales(),
@@ -531,7 +531,7 @@ async function salir() {
 
 // ---------- Recargas tras cambios de gestión ----------
 async function recargarEstaciones() {
-  st.estaciones = await getEstaciones();
+  st.estaciones = await getTodasEstaciones();
   st.bbox = bboxDe(st.estaciones);
   poblarEstaciones();
   mapa.ajustar(st.bbox);
