@@ -19,6 +19,7 @@ import {
 } from './demo.js';
 import * as rep from './report.js';
 import { initGestion } from './gestion.js';
+import { escaparHtml } from './html.js';
 
 const $ = (id) => document.getElementById(id);
 const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -114,7 +115,7 @@ function subtituloReporte() {
 function poblarEstaciones() {
   const prev = $('selEstacion').value;
   $('selEstacion').innerHTML = st.estaciones.length
-    ? st.estaciones.map((e) => `<option value="${e.id}">${e.codigo} · ${e.nombre}</option>`).join('')
+    ? st.estaciones.map((e) => `<option value="${escaparHtml(e.id)}">${escaparHtml(e.codigo)} · ${escaparHtml(e.nombre)}</option>`).join('')
     : '<option value="">Sin estaciones</option>';
   if ([...$('selEstacion').options].some((o) => o.value === prev)) $('selEstacion').value = prev;
 }
@@ -123,7 +124,7 @@ function poblarDEMs() {
   const prev = $('demServidor').value;
   $('demServidor').innerHTML = [
     '<option value="">— Terreno de ejemplo —</option>',
-    ...st.dems.map((d) => `<option value="${d.id}">${d.nombre}${d.resolucion_metros ? ` · ${fmtNumero(d.resolucion_metros, 0)} m` : ''}</option>`),
+    ...st.dems.map((d) => `<option value="${escaparHtml(d.id)}">${escaparHtml(d.nombre)}${d.resolucion_metros ? ` · ${fmtNumero(d.resolucion_metros, 0)} m` : ''}</option>`),
   ].join('');
   $('demServidor').disabled = !st.dems.length;
   if ([...$('demServidor').options].some((o) => o.value === prev)) $('demServidor').value = prev;
@@ -641,7 +642,13 @@ const mostrar = (cual) => {
   $('vista3d').classList.toggle('oculta', es2d);
   $('tab2d').setAttribute('aria-selected', String(es2d));
   $('tab3d').setAttribute('aria-selected', String(!es2d));
-  if (es2d) mapa.invalidar(); else visor.resize();
+  if (es2d) {
+    mapa.invalidar();
+    visor.pausar();
+  } else {
+    visor.resize();
+    visor.reanudar();
+  }
 };
 
 // ---------- Gestión de datos (RBAC) ----------

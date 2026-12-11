@@ -47,10 +47,28 @@ export class Viewer3D {
     this.observer = new ResizeObserver(() => this.resize());
     this.observer.observe(box);
     this.resize();
-    this.renderer.setAnimationLoop(() => {
+
+    // El visor arranca pausado: al iniciar se muestra el mapa 2D. main.js llama
+    // a reanudar()/pausar() al cambiar de pestaña para no gastar GPU y batería
+    // renderizando una vista oculta.
+    this.activo = false;
+    this._bucle = () => {
       this.controls.update();
       this.renderer.render(this.scene, this.camera);
-    });
+    };
+  }
+
+  reanudar() {
+    if (this.activo) return;
+    this.activo = true;
+    this.resize();
+    this.renderer.setAnimationLoop(this._bucle);
+  }
+
+  pausar() {
+    if (!this.activo) return;
+    this.activo = false;
+    this.renderer.setAnimationLoop(null);
   }
 
   resize() {

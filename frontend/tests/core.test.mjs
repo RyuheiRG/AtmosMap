@@ -9,6 +9,8 @@ import {
 } from '../src/colors.js';
 import { coeficientePearson } from '../src/analytics.js';
 import { bboxDe, DEMO_ESTACIONES, valorDemo } from '../src/demo.js';
+import { normalizarInterpolacion, ApiError } from '../src/contratos.js';
+import { escaparHtml } from '../src/html.js';
 
 const BBOX = [-92.68, 16.68, -92.58, 16.78];
 
@@ -192,4 +194,75 @@ test('coeficientePearson ignora pares no numéricos', () => {
   const r = coeficientePearson([1, 2, 'x', 4], [2, 4, 6, null]);
   assert.equal(r.n, 2);
   assert.ok(Number.isFinite(r.r));
+});
+
+test('normalizarInterpolacion acepta el formato simple rows/cols/values', () => {
+  const { grid, meta } = normalizarInterpolacion({
+    rows: 2,
+    cols: 3,
+    bbox: [-1, -1, 1, 1],
+    values: [1, 2, 3, 4, 5, 6],
+  }, BBOX);
+  assert.equal(grid.rows, 2);
+  assert.equal(grid.cols, 3);
+  assert.ok(grid.values instanceof Float32Array);
+  assert.deepEqual([...grid.values], [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(grid.bbox, [-1, -1, 1, 1]);
+  assert.equal(meta.rows, 2);
+});
+
+test('normalizarInterpolacion arma la malla desde superficie_interpolada', () => {
+  const res = {
+    bbox: [-92.68, 16.68, -92.58, 16.78],
+    cell_size_deg: 0.01,
+    superficie_interpolada: [
+      { longitud: -92.63, latitud: 16.73, valor: 20 },
+      { longitud: -92.60, latitud: 16.70, valor: 40 },
+      { longitud: -92.65, latitud: 16.75, valor: 10 },
+    ],
+    umbrales: { nivel_critico: 55.5 },
+  };
+  const { grid, meta } = normalizarInterpolacion(res);
+  // (0.10 / 0.01) + 1 = 11 columnas y filas
+  assert.equal(grid.cols, 11);
+  assert.equal(grid.rows, 11);
+  assert.equal(grid.values.length, 121);
+  assert.ok(grid.values instanceof Float32Array);
+  const finitos = [...grid.values].filter(Number.isFinite);
+  assert.ok(finitos.length >= 3, 'debe conservar las celdas con dato');
+  assert.ok(finitos.some((v) => v > 30 && v <= 40), 'debe conservar los valores');
+  assert.equal(meta, res);
+  assert.deepEqual(meta.umbrales, { nivel_critico: 55.5 });
+});
+
+test('normalizarInterpolacion usa el bbox de respaldo y deduce celdas', () => {
+  const res = {
+    superficie_interpolada: [
+      { lon: -92.63, lat: 16.73, valor: 12 },
+      { lon: -92.60, lat: 16.70, valor: 24 },
+    ],
+  };
+  const { grid } = normalizarInterpolacion(res, BBOX);
+  assert.deepEqual(grid.bbox, BBOX);
+  assert.ok(grid.cols >= 2 && grid.rows >= 2);
+  assert.ok([...grid.values].some(Number.isFinite));
+});
+
+test('normalizarInterpolacion rechaza respuestas inválidas', () => {
+  assert.throws(() => normalizarInterpolacion(null), ApiError);
+  assert.throws(() => normalizarInterpolacion({}), /superficie interpolada/);
+  assert.throws(
+    () => normalizarInterpolacion({
+      bbox: [1, 1, 0, 0],
+      superficie_interpolada: [{ longitud: 0, latitud: 0, valor: 1 }],
+    }),
+    /bbox/,
+  );
+});
+
+test('escaparHtml neutraliza etiquetas y comillas', () => {
+  assert.equal(escaparHtml('<img src=x onerror="alert(1)">'), '&lt;img src=x onerror=&quot;alert(1)&quot;&gt;');
+  assert.equal(escaparHtml("O'Brien & hijos"), 'O&#39;Brien &amp; hijos');
+  assert.equal(escaparHtml(null), '');
+  assert.equal(escaparHtml(42), '42');
 });

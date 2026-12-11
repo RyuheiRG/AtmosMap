@@ -2,6 +2,7 @@
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { colorDe, cssColor, UNIDADES, nivelInfo, fmtNumero, normalizarContaminante } from './colors.js';
+import { escaparHtml as esc } from './html.js';
 
 export class Mapa {
   constructor(el) {
@@ -73,17 +74,17 @@ export class Mapa {
       });
       m.bindPopup(
         `<div class="popup-estacion">
-          <strong>${e.codigo} · ${e.nombre}</strong>
-          <div class="popup-sub">${e.ubicacion || 'Sin ubicación'} · ${fmtNumero(e.elevacion, 0)} m s.n.m.</div>
+          <strong>${esc(e.codigo)} · ${esc(e.nombre)}</strong>
+          <div class="popup-sub">${esc(e.ubicacion || 'Sin ubicación')} · ${fmtNumero(e.elevacion, 0)} m s.n.m.</div>
           ${tiene
-            ? `<div class="popup-valor">${c}: <b>${fmtNumero(v, 2)}</b> ${unidad}</div>
-               <div class="popup-nivel" style="color:${cssColor(col)}">${nivel.nombre}</div>
+            ? `<div class="popup-valor">${esc(c)}: <b>${fmtNumero(v, 2)}</b> ${esc(unidad)}</div>
+               <div class="popup-nivel" style="color:${cssColor(col)}">${esc(nivel.nombre)}</div>
                <div class="popup-tipo">Medición real</div>`
             : '<div class="popup-valor">Sin dato para esta fecha</div>'}
         </div>`,
       );
       m.bindTooltip(
-        tiene ? `${e.codigo} · ${fmtNumero(v, 1)} ${unidad}` : `${e.codigo} · sin dato`,
+        tiene ? `${esc(e.codigo)} · ${fmtNumero(v, 1)} ${esc(unidad)}` : `${esc(e.codigo)} · sin dato`,
         { direction: 'top', offset: [0, -8], opacity: 0.95 },
       );
       m.addTo(this.capaEst);
@@ -103,11 +104,11 @@ export class Mapa {
         fillOpacity: 0.9,
       });
       m.bindPopup(
-        `<div class="popup-estacion"><strong>${p.nombre}</strong>
-         <div class="popup-sub">${p.descripcion || 'Punto geográfico'}</div>
+        `<div class="popup-estacion"><strong>${esc(p.nombre)}</strong>
+         <div class="popup-sub">${esc(p.descripcion || 'Punto geográfico')}</div>
          <div class="popup-sub">${fmtNumero(p.elevacion, 0)} m s.n.m.</div></div>`,
       );
-      m.bindTooltip(p.nombre, { direction: 'top', offset: [0, -6] });
+      m.bindTooltip(esc(p.nombre), { direction: 'top', offset: [0, -6] });
       m.addTo(this.capaPuntos);
     }
   }
@@ -132,8 +133,8 @@ export class Mapa {
         },
       });
       capa.bindPopup(
-        `<div class="popup-estacion"><strong>${z.nombre}</strong>
-         <div class="popup-sub">${z.descripcion || 'Zona de estudio'}</div>
+        `<div class="popup-estacion"><strong>${esc(z.nombre)}</strong>
+         <div class="popup-sub">${esc(z.descripcion || 'Zona de estudio')}</div>
          ${z.area_km2 != null ? `<div class="popup-sub">Área: ${fmtNumero(z.area_km2, 1)} km²</div>` : ''}</div>`,
       );
       capa.addTo(this.capaZonas);
@@ -159,8 +160,8 @@ export class Mapa {
       const m = L.marker([lat, lon], { icon, keyboard: false, interactive: false });
       m.bindPopup(
         `<div class="popup-estacion"><strong>Punto crítico</strong>
-         <div class="popup-valor">${c}: <b>${fmtNumero(p.valor, 2)}</b> ${unidad}</div>
-         <div class="popup-tipo">${p.referencia || 'Superficie estimada'} · ${p.nivel_alerta || 'CRÍTICO'}</div></div>`,
+         <div class="popup-valor">${esc(c)}: <b>${fmtNumero(p.valor, 2)}</b> ${esc(unidad)}</div>
+         <div class="popup-tipo">${esc(p.referencia || 'Superficie estimada')} · ${esc(p.nivel_alerta || 'CRÍTICO')}</div></div>`,
       );
       m.addTo(this.capaCriticos);
     }

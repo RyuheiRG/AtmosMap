@@ -9,11 +9,9 @@ import {
 } from './api.js';
 import { UNIDADES, normalizarContaminante, unidadBackend, fmtNumero } from './colors.js';
 import { dibujarSerie, dibujarDispersion } from './analytics.js';
+import { escaparHtml as esc } from './html.js';
 
 const ROLES = ['administrador', 'tecnico_ambiental', 'analista_ambiental', 'usuario_consulta'];
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => (
-  { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
-));
 
 const hoyISO = () => new Date().toISOString().slice(0, 10);
 const haceDiasISO = (n) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
