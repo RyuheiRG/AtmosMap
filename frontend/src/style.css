@@ -773,3 +773,115 @@ main {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ---------- Nuevas pantallas de gestión (RF-01, RF-03, RF-04, RF-05, RF-08, RF-09) ---------- */
+.filtros-fila {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+  margin: 4px 0 10px;
+}
+.filtros-fila label { flex: 1 1 130px; margin: 0; }
+.celda-acciones { white-space: nowrap; text-align: right; }
+.celda-acciones .btn + .btn { margin-left: 5px; }
+
+.cambio-pass { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); }
+.cambio-pass summary { font-size: 11.5px; font-weight: 650; color: var(--brand); cursor: pointer; }
+.cambio-pass label { margin-top: 8px; }
+
+.modal-caja-ancha { width: min(1180px, 100%); }
+.pdf-preview {
+  flex: 1;
+  min-height: 0;
+  padding: 12px;
+  background: #e7efed;
+}
+.pdf-preview iframe {
+  width: 100%;
+  height: min(74vh, 780px);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+#historialTabla { margin-top: 12px; max-height: 280px; overflow-y: auto; }
+
+.comparacion-resumen {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding-top: 6px;
+}
+.resumen-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  background: #f2f8f6;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.resumen-item strong { font-size: 12px; color: #1d3a36; }
+.resumen-item span { font-size: 11.5px; color: #4d6a66; }
+.resumen-item small { font-size: 10px; color: #7a8f8b; }
+.resumen-item .sube, .comparacion-resumen .sube { color: #b42318; }
+.resumen-item .baja, .comparacion-resumen .baja { color: #1f7a4d; }
+
+/* Tarjetas y ranking de zonas críticas */
+.stats-mini { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.stat-mini {
+  flex: 1 1 62px;
+  padding: 6px 8px;
+  background: #f2f8f6;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.stat-mini span { display: block; font-size: 9px; letter-spacing: 0.05em; text-transform: uppercase; color: #7a8f8b; }
+.stat-mini b { font-size: 14px; color: #14302d; font-variant-numeric: tabular-nums; }
+.stat-mini small { display: inline; font-size: 9px; color: #8a9b98; }
+.ranking { display: flex; flex-direction: column; gap: 5px; }
+.ranking-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 7px;
+  background: #f7fbfa;
+  border: 1px solid #e3ece9;
+  border-radius: 8px;
+}
+.ranking-puesto {
+  flex: 0 0 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  font-size: 10px;
+  font-weight: 800;
+  color: #0f4c48;
+  background: #e2f1ee;
+  border-radius: 50%;
+}
+.ranking-datos { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.ranking-datos strong { font-size: 11.5px; color: #1d3a36; }
+.ranking-datos small { font-size: 9.5px; color: #7a8f8b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ranking-valor { font-size: 13px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.ranking-valor small { font-size: 9px; font-weight: 500; color: #8a9b98; }
+
+/* Etiquetas permanentes de valor sobre las estaciones (estilo WAQI) */
+.leaflet-tooltip.etiqueta-valor {
+  padding: 3px 7px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #102b28;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid #b9cfcb;
+  border-radius: 8px;
+  box-shadow: 0 2px 8px rgba(10, 40, 37, 0.18);
+}
+.leaflet-tooltip.etiqueta-valor small { margin-left: 3px; font-size: 8.5px; font-weight: 600; color: #6d817e; }
+.leaflet-tooltip.etiqueta-valor::before { display: none; }
+.leaflet-container.eligiendo-coordenada { cursor: crosshair; }
+
+@media (max-width: 680px) {
+  .modal-caja-ancha .modal-cabecera { flex-direction: column; }
+  .pdf-preview iframe { height: 60vh; }
+}

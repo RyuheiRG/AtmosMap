@@ -1,6 +1,7 @@
 // Funciones puras de adaptación de los contratos de /api/v1 al modelo interno.
 // No dependen de `import.meta.env` ni del DOM, por lo que se pueden probar con
 // node:test directamente (ver tests/core.test.mjs).
+import { unidadBonita } from './colors.js';
 
 export class ApiError extends Error {
   constructor(message, status = 0, detail = '') {
@@ -24,8 +25,7 @@ export function normalizarBase(raw) {
   return `${s}/api/v1`;
 }
 
-export function normalizarInterpolacion(res, bboxFallback) {
-  if (!res) throw new ApiError('La API devolvió una interpolación vacía.', 0);
+export function normalizarInterpolacion(res, bboxFallback) {  if (!res) throw new ApiError('La API devolvió una interpolación vacía.', 0);
 
   // Formato simple {rows, cols, bbox, values}
   if (res.rows && res.cols && Array.isArray(res.values)) {
@@ -102,4 +102,38 @@ export function normalizarInterpolacion(res, bboxFallback) {
     grid: { rows, cols, bbox: [w, s, e, n], values },
     meta: res,
   };
+}
+
+// Lista de mediciones de contaminantes (tabla de gestión).
+export function normalizarMediciones(data) {
+  return (Array.isArray(data) ? data : [])
+    .map((m) => {
+      const valor = m.valor == null || m.valor === '' ? NaN : Number(m.valor);
+      return {
+        id: m.id,
+        estacion_id: String(m.estacion_id ?? ''),
+        fecha: m.fecha_hora ?? m.fecha,
+        contaminante: m.contaminante,
+        valor,
+        unidad: unidadBonita(m.unidad),
+        origen: m.origen_dato || 'manual',
+      };
+    })
+    .filter((m) => m.fecha && Number.isFinite(m.valor));
+}
+
+// Lista de observaciones meteorológicas (formulario e historial).
+export function normalizarMeteorologia(data) {
+  return (Array.isArray(data) ? data : [])
+    .map((m) => ({
+      id: m.id,
+      estacion_id: String(m.estacion_id ?? ''),
+      fecha: m.fecha_hora ?? m.fecha,
+      temperatura: m.temperatura_c ?? m.temperatura ?? null,
+      viento: m.velocidad_viento ?? null,
+      unidadViento: m.unidad_viento || 'm/s',
+      direccionGrados: m.direccion_viento_grados ?? null,
+      direccion: m.direccion_cardinal ?? null,
+    }))
+    .filter((m) => m.fecha);
 }

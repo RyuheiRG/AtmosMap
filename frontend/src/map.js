@@ -84,8 +84,12 @@ export class Mapa {
         </div>`,
       );
       m.bindTooltip(
-        tiene ? `${esc(e.codigo)} · ${fmtNumero(v, 1)} ${esc(unidad)}` : `${esc(e.codigo)} · sin dato`,
-        { direction: 'top', offset: [0, -8], opacity: 0.95 },
+        tiene
+          ? `<b>${fmtNumero(v, 1)}</b><small>${esc(unidad)}</small>`
+          : `${esc(e.codigo)} · sin dato`,
+        tiene
+          ? { permanent: true, direction: 'top', offset: [0, -10], className: 'etiqueta-valor', opacity: 1 }
+          : { direction: 'top', offset: [0, -8], opacity: 0.95 },
       );
       m.addTo(this.capaEst);
     }
@@ -295,5 +299,29 @@ export class Mapa {
 
   setCalor(canvas, bbox, visible) {
     this.imgCalor = this._imagen(this.imgCalor, canvas, bbox, visible, 'calorPane');
+  }
+
+  // ---------- Selección de coordenadas (RF-01.6) ----------
+  // Activa un modo de un solo clic para capturar lat/lon y validar visualmente.
+  elegirCoordenada(cb) {
+    this.cancelarZona();
+    this.cancelarCoordenada();
+    this.map.getContainer().classList.add('eligiendo-coordenada');
+    this._cbCoordenada = typeof cb === 'function' ? cb : null;
+    this._clickCoordenada = (ev) => {
+      const lat = Number(ev.latlng.lat.toFixed(6));
+      const lon = Number(ev.latlng.lng.toFixed(6));
+      const cbCapturado = this._cbCoordenada;
+      this.cancelarCoordenada();
+      cbCapturado?.(lat, lon);
+    };
+    this.map.once('click', this._clickCoordenada);
+  }
+
+  cancelarCoordenada() {
+    if (this._clickCoordenada) this.map.off('click', this._clickCoordenada);
+    this._clickCoordenada = null;
+    this._cbCoordenada = null;
+    this.map.getContainer().classList.remove('eligiendo-coordenada');
   }
 }

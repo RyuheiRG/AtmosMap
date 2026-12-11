@@ -7,11 +7,11 @@
 //   https://host/api/v1        -> se usa tal cual
 import { unidadBonita, normalizarContaminante, UMBRALES } from './colors.js';
 import { demDesdeTerrarium } from './terrain.js';
-import { ApiError, normalizarBase, normalizarInterpolacion } from './contratos.js';
+import { ApiError, normalizarBase, normalizarInterpolacion, normalizarMediciones, normalizarMeteorologia } from './contratos.js';
 
 // Se re-exportan para conservar la API pública del cliente (main.js importa
 // ApiError desde aquí) y permitir probar las funciones puras por separado.
-export { ApiError, normalizarBase, normalizarInterpolacion };
+export { ApiError, normalizarBase, normalizarInterpolacion, normalizarMediciones, normalizarMeteorologia };
 
 export const API_BASE = normalizarBase(import.meta.env.VITE_API_URL || '');
 export const apiConfigurada = Boolean(API_BASE);
@@ -159,6 +159,13 @@ export async function getMe() {
   return get('/auth/me');
 }
 
+export async function cambiarPassword(passwordActual, passwordNuevo) {
+  return patch('/auth/cambiar-password', {
+    password_actual: passwordActual,
+    password_nuevo: passwordNuevo,
+  });
+}
+
 // ---------- Catálogos ----------
 export async function getEstaciones() {
   const data = await get('/estaciones', { activa: true });
@@ -210,6 +217,24 @@ export async function getPuntosGeograficos() {
     elevacion: Number(p.elevacion_msnm ?? p.elevacion),
     zona_id: p.zona_id ?? null,
   })).filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lon));
+}
+
+export async function crearPunto(payload) {
+  return post('/puntos-geograficos', { ...payload, origen_dato: 'manual' });
+}
+
+export async function actualizarPunto(id, payload) {
+  return patch(`/puntos-geograficos/${encodeURIComponent(id)}`, payload);
+}
+
+export async function eliminarPunto(id) {
+  return del(`/puntos-geograficos/${encodeURIComponent(id)}`);
+}
+
+export async function importarPuntos(file) {
+  const fd = new FormData();
+  fd.append('file', file, file.name);
+  return peticionFormData('/puntos-geograficos/importar', fd);
 }
 
 export async function getZonas() {
@@ -293,10 +318,59 @@ export async function crearMedicion(payload) {
   return post('/mediciones/contaminantes', payload);
 }
 
+// Consulta tabular de mediciones (RF-04.7). A diferencia de getMediciones(),
+// devuelve todos los registros del filtro, no solo el más cercano por estación.
+export async function listarMediciones({ contaminante, estacionId, fechaInicio, fechaFin, limit = 200, offset = 0 } = {}) {
+  const data = await get('/mediciones/contaminantes', {
+    contaminante: contaminante || undefined,
+    estacion_id: estacionId || undefined,
+    fecha_inicio: fechaInicio || undefined,
+    fecha_fin: fechaFin || undefined,
+    limit,
+    offset,
+  });
+  return normalizarMediciones(data);
+}
+
+export async function actualizarMedicion(id, payload) {
+  const data = await patch(`/mediciones/contaminantes/${encodeURIComponent(id)}`, payload);
+  return normalizarMediciones([data])[0] || data;
+}
+
+export async function eliminarMedicion(id) {
+  return del(`/mediciones/contaminantes/${encodeURIComponent(id)}`);
+}
+
 export async function importarMediciones(file) {
   const fd = new FormData();
   fd.append('file', file, file.name);
   return peticionFormData('/mediciones/importar', fd);
+}
+
+// ---------- Variables meteorológicas (RF-05) ----------
+export async function listarMeteorologia({ estacionId, fechaInicio, fechaFin, limit = 200, offset = 0 } = {}) {
+  const data = await get('/mediciones/meteorologia', {
+    estacion_id: estacionId || undefined,
+    fecha_inicio: fechaInicio || undefined,
+    fecha_fin: fechaFin || undefined,
+    limit,
+    offset,
+  });
+  return normalizarMeteorologia(data);
+}
+
+export async function crearMeteorologia(payload) {
+  const data = await post('/mediciones/meteorologia', payload);
+  return normalizarMeteorologia([data])[0] || data;
+}
+
+export async function actualizarMeteorologia(id, payload) {
+  const data = await patch(`/mediciones/meteorologia/${encodeURIComponent(id)}`, payload);
+  return normalizarMeteorologia([data])[0] || data;
+}
+
+export async function eliminarMeteorologia(id) {
+  return del(`/mediciones/meteorologia/${encodeURIComponent(id)}`);
 }
 
 export async function getInterpolacion(cont, metodo, fecha, bbox) {

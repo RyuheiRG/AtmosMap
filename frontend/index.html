@@ -42,6 +42,17 @@
         <div id="sesionInfo" class="sesion oculto">
           <p id="usuarioInfo"></p>
           <button id="btnLogout" class="btn" type="button">Cerrar sesión</button>
+          <details class="cambio-pass">
+            <summary>Cambiar contraseña</summary>
+            <label>Contraseña actual
+              <input id="passActual" type="password" autocomplete="current-password" />
+            </label>
+            <label>Contraseña nueva
+              <input id="passNueva" type="password" autocomplete="new-password" placeholder="Mínimo 8 caracteres" />
+            </label>
+            <button id="btnCambiarPass" class="btn ancho" type="button">Actualizar contraseña</button>
+            <p id="passMsg" class="ayuda" role="alert"></p>
+          </details>
         </div>
         <p id="apiAyuda" class="ayuda"></p>
       </details>
@@ -77,6 +88,12 @@
         <label class="chk"><input type="checkbox" id="capaPuntos" checked /> Puntos geográficos</label>
         <label class="chk"><input type="checkbox" id="capaZonas" checked /> Zonas de estudio</label>
         <label class="chk"><input type="checkbox" id="capaCriticos" checked /> Puntos críticos</label>
+      </section>
+
+      <section class="tarjeta">
+        <h2>Zonas críticas</h2>
+        <div id="rankingStats" class="stats-mini"></div>
+        <div id="rankingLista" class="ranking"></div>
       </section>
 
       <section class="tarjeta">
@@ -116,6 +133,7 @@
         <label>Estación
           <select id="selEstacion"></select>
         </label>
+        <button id="btnHistorial" class="btn ancho" type="button">Ver historial de la estación</button>
         <button id="btnRepEst" class="btn primario ancho" type="button">Reporte por estación</button>
       </section>
 
@@ -167,10 +185,12 @@
       </header>
 
       <nav class="modal-tabs" role="tablist" aria-label="Secciones de gestión">
-        <button type="button" role="tab" data-panel="estaciones" data-roles="administrador,tecnico_ambiental">Estaciones</button>
+        <button type="button" role="tab" data-panel="estaciones" data-roles="administrador">Estaciones</button>
         <button type="button" role="tab" data-panel="mediciones" data-roles="administrador,tecnico_ambiental">Mediciones</button>
+        <button type="button" role="tab" data-panel="meteorologia" data-roles="administrador,tecnico_ambiental">Meteorología</button>
+        <button type="button" role="tab" data-panel="puntos" data-roles="administrador,analista_ambiental">Puntos</button>
         <button type="button" role="tab" data-panel="zonas" data-roles="administrador,analista_ambiental">Zonas</button>
-        <button type="button" role="tab" data-panel="analitica" data-roles="administrador,tecnico_ambiental,analista_ambiental,usuario_consulta">Analítica</button>
+        <button type="button" role="tab" data-panel="analitica" data-roles="administrador,analista_ambiental">Analítica</button>
         <button type="button" role="tab" data-panel="usuarios" data-roles="administrador">Usuarios y umbrales</button>
       </nav>
 
@@ -187,6 +207,7 @@
               <label>Latitud <input id="estLat" type="number" step="0.000001" min="-90" max="90" /></label>
               <label>Longitud <input id="estLon" type="number" step="0.000001" min="-180" max="180" /></label>
             </div>
+            <button id="btnEstMapa" class="btn ancho" type="button">Elegir coordenadas en el mapa</button>
             <label>Elevación (m s.n.m.) <input id="estElev" type="number" step="1" min="-500" max="9000" /></label>
             <label>Zona <select id="estZona"><option value="">Sin zona</option></select></label>
             <div class="fila-acciones">
@@ -221,9 +242,17 @@
             <label>Fecha y hora <input id="medFecha" type="datetime-local" /></label>
             <div class="fila-dos">
               <label>Valor <input id="medValor" type="number" step="0.001" min="0" /></label>
-              <label>Unidad <input id="medUnidad" value="ug/m3" readonly /></label>
+              <label>Unidad
+                <select id="medUnidad">
+                  <option value="ug/m3">µg/m³</option>
+                  <option value="ppm">ppm</option>
+                </select>
+              </label>
             </div>
-            <button id="btnMedGuardar" class="btn primario ancho" type="button">Registrar medición</button>
+            <div class="fila-acciones">
+              <button id="btnMedGuardar" class="btn primario" type="button">Registrar medición</button>
+              <button id="btnMedCancelar" class="btn oculto" type="button">Cancelar edición</button>
+            </div>
             <p id="medMsg" class="ayuda" role="alert"></p>
           </div>
           <div>
@@ -233,6 +262,100 @@
             <button id="btnMedImportar" class="btn ancho" type="button">Importar archivo</button>
             <p id="medImportMsg" class="ayuda" role="alert"></p>
             <div id="medImportDetalle" class="lista-errores"></div>
+          </div>
+        </div>
+
+        <h3 class="separador">Consulta y corrección de mediciones</h3>
+        <div class="filtros-fila">
+          <label>Estación <select id="medFiltroEst"><option value="">Todas</option></select></label>
+          <label>Contaminante
+            <select id="medFiltroCont">
+              <option value="">Todos</option>
+              <option value="PM2.5">PM2.5</option>
+              <option value="PM10">PM10</option>
+              <option value="NO2">NO₂</option>
+              <option value="SO2">SO₂</option>
+              <option value="CO">CO</option>
+              <option value="O3">O₃</option>
+            </select>
+          </label>
+          <label>Desde <input id="medFiltroInicio" type="date" /></label>
+          <label>Hasta <input id="medFiltroFin" type="date" /></label>
+          <button id="btnMedBuscar" class="btn primario" type="button">Buscar</button>
+        </div>
+        <p id="medListaMsg" class="ayuda" role="status"></p>
+        <div id="medLista" class="tabla-scroll"></div>
+      </section>
+
+      <!-- METEOROLOGÍA -->
+      <section class="modal-panel oculto" data-panel="meteorologia">
+        <div class="gestion-grid">
+          <div>
+            <h3 id="metFormTitulo">Registrar variable meteorológica</h3>
+            <label>Estación <select id="metEstacion"></select></label>
+            <label>Fecha y hora <input id="metFecha" type="datetime-local" /></label>
+            <div class="fila-dos">
+              <label>Temperatura (°C) <input id="metTemperatura" type="number" step="0.1" min="-60" max="65" /></label>
+              <label>Velocidad del viento <input id="metViento" type="number" step="0.1" min="0" max="200" /></label>
+            </div>
+            <div class="fila-dos">
+              <label>Unidad del viento
+                <select id="metUnidadViento">
+                  <option value="m/s">m/s</option>
+                  <option value="km/h">km/h</option>
+                </select>
+              </label>
+              <label>Dirección (°) <input id="metDireccion" type="number" step="1" min="0" max="360" /></label>
+            </div>
+            <label>Dirección cardinal <input id="metCardinal" maxlength="5" placeholder="N, NE, E…" /></label>
+            <div class="fila-acciones">
+              <button id="btnMetGuardar" class="btn primario" type="button">Registrar observación</button>
+              <button id="btnMetCancelar" class="btn oculto" type="button">Cancelar edición</button>
+            </div>
+            <p id="metMsg" class="ayuda" role="alert"></p>
+          </div>
+          <div>
+            <h3>Historial meteorológico</h3>
+            <div class="filtros-fila">
+              <label>Estación <select id="metFiltroEst"><option value="">Todas</option></select></label>
+              <button id="btnMetBuscar" class="btn" type="button">Actualizar</button>
+            </div>
+            <p id="metListaMsg" class="ayuda" role="status"></p>
+            <div id="metLista" class="tabla-scroll"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- PUNTOS GEOGRÁFICOS -->
+      <section class="modal-panel oculto" data-panel="puntos">
+        <div class="gestion-grid">
+          <div>
+            <h3 id="ptoFormTitulo">Nuevo punto</h3>
+            <label>Nombre <input id="ptoNombre" maxlength="120" placeholder="Punto norte" /></label>
+            <label>Descripción <input id="ptoDescripcion" maxlength="255" /></label>
+            <div class="fila-dos">
+              <label>Latitud <input id="ptoLat" type="number" step="0.000001" min="-90" max="90" /></label>
+              <label>Longitud <input id="ptoLon" type="number" step="0.000001" min="-180" max="180" /></label>
+            </div>
+            <button id="btnPtoMapa" class="btn ancho" type="button">Elegir coordenadas en el mapa</button>
+            <label>Elevación (m s.n.m.) <input id="ptoElev" type="number" step="1" min="-500" max="9000" /></label>
+            <label>Zona <select id="ptoZona"><option value="">Sin zona</option></select></label>
+            <div class="fila-acciones">
+              <button id="btnPtoGuardar" class="btn primario" type="button">Guardar</button>
+              <button id="btnPtoLimpiar" class="btn" type="button">Limpiar</button>
+            </div>
+            <p id="ptoMsg" class="ayuda" role="alert"></p>
+
+            <h3 class="separador">Importar puntos</h3>
+            <p class="ayuda">CSV, Excel o GeoJSON (FeatureCollection de puntos). Columnas: <code>nombre, latitud, longitud, elevacion_msnm, descripcion, zona_id</code>.</p>
+            <label class="archivo">Archivo <input id="ptoArchivo" type="file" accept=".csv,.xlsx,.xls,.geojson,.json" /></label>
+            <button id="btnPtoImportar" class="btn ancho" type="button">Importar archivo</button>
+            <p id="ptoImportMsg" class="ayuda" role="alert"></p>
+            <div id="ptoImportDetalle" class="lista-errores"></div>
+          </div>
+          <div>
+            <h3>Puntos registrados</h3>
+            <div id="ptoLista" class="lista-gestion"></div>
           </div>
         </div>
       </section>
@@ -315,6 +438,39 @@
             <canvas id="corCanvas" class="chart" height="240"></canvas>
           </div>
         </div>
+
+        <h3 class="separador">Comparación de fechas (RF-08)</h3>
+        <div class="gestion-grid">
+          <div>
+            <label>Contaminante
+              <select id="fecContaminante">
+                <option value="PM2.5">PM2.5</option>
+                <option value="PM10">PM10</option>
+                <option value="NO2">NO₂</option>
+                <option value="SO2">SO₂</option>
+                <option value="CO">CO</option>
+                <option value="O3">O₃</option>
+              </select>
+            </label>
+            <label>Estación (opcional) <select id="fecEstacion"></select></label>
+            <div class="fila-dos">
+              <label>Fecha A <input id="fecA" type="date" /></label>
+              <label>Fecha B <input id="fecB" type="date" /></label>
+            </div>
+            <label>Unidad de comparación
+              <select id="fecGranularidad">
+                <option value="dia">Día</option>
+                <option value="semana">Semana</option>
+                <option value="mes">Mes</option>
+                <option value="anio">Año</option>
+              </select>
+            </label>
+            <button id="btnCompararFechas" class="btn primario ancho" type="button">Comparar fechas</button>
+            <p id="fecMsg" class="ayuda" role="alert"></p>
+            <canvas id="fecCanvas" class="chart" height="240"></canvas>
+          </div>
+          <div id="fecResumen" class="comparacion-resumen"></div>
+        </div>
       </section>
 
       <!-- USUARIOS Y UMBRALES -->
@@ -349,6 +505,46 @@
         <div id="umbralesTabla" class="tabla-scroll"></div>
         <p id="umbralMsg" class="ayuda" role="alert"></p>
       </section>
+    </div>
+  </div>
+
+  <!-- Historial de estación (RF-03) -->
+  <div id="historial" class="modal oculto" role="dialog" aria-modal="true" aria-labelledby="historialTitulo">
+    <div class="modal-caja modal-caja-ancha">
+      <header class="modal-cabecera">
+        <div>
+          <h2 id="historialTitulo">Historial de la estación</h2>
+          <p id="historialSub" class="ayuda"></p>
+        </div>
+        <div class="fila-acciones">
+          <button id="btnHistorialPdf" class="btn primario" type="button">Vista previa del reporte</button>
+          <button id="btnCerrarHistorial" class="btn" type="button">Cerrar</button>
+        </div>
+      </header>
+      <div class="modal-panel">
+        <div id="historialResumen" class="stats-mini"></div>
+        <canvas id="historialCanvas" class="chart" height="260"></canvas>
+        <div id="historialTabla" class="tabla-scroll"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Vista previa de reportes PDF (RF-09) -->
+  <div id="pdfPreview" class="modal oculto" role="dialog" aria-modal="true" aria-labelledby="pdfTitulo">
+    <div class="modal-caja modal-caja-ancha">
+      <header class="modal-cabecera">
+        <div>
+          <h2 id="pdfTitulo">Vista previa del reporte</h2>
+          <p class="ayuda">Revisa el documento antes de descargarlo.</p>
+        </div>
+        <div class="fila-acciones">
+          <button id="btnPdfDescargar" class="btn primario" type="button">Descargar PDF</button>
+          <button id="btnCerrarPdf" class="btn" type="button">Cerrar</button>
+        </div>
+      </header>
+      <div class="pdf-preview">
+        <iframe id="pdfFrame" title="Vista previa del reporte"></iframe>
+      </div>
     </div>
   </div>
 

@@ -9,7 +9,7 @@ import {
 } from '../src/colors.js';
 import { coeficientePearson } from '../src/analytics.js';
 import { bboxDe, DEMO_ESTACIONES, valorDemo } from '../src/demo.js';
-import { normalizarInterpolacion, ApiError } from '../src/contratos.js';
+import { normalizarInterpolacion, normalizarMediciones, normalizarMeteorologia, ApiError } from '../src/contratos.js';
 import { escaparHtml } from '../src/html.js';
 
 const BBOX = [-92.68, 16.68, -92.58, 16.78];
@@ -265,4 +265,40 @@ test('escaparHtml neutraliza etiquetas y comillas', () => {
   assert.equal(escaparHtml("O'Brien & hijos"), 'O&#39;Brien &amp; hijos');
   assert.equal(escaparHtml(null), '');
   assert.equal(escaparHtml(42), '42');
+});
+
+test('normalizarMediciones adapta y descarta filas inválidas', () => {
+  const filas = normalizarMediciones([
+    { id: 1, estacion_id: 'abc', fecha_hora: '2026-01-02T10:00:00Z', contaminante: 'PM2.5', valor: '12.5', unidad: 'ug/m3', origen_dato: 'manual' },
+    { id: 2, estacion_id: 'def', fecha_hora: '2026-01-02T11:00:00Z', contaminante: 'CO', valor: 0.9, unidad: 'ppm' },
+    { id: 3, estacion_id: 'ghi', fecha_hora: null, contaminante: 'NO2', valor: 5, unidad: 'ug/m3' },
+    { id: 4, estacion_id: 'jkl', fecha_hora: '2026-01-02T12:00:00Z', contaminante: 'O3', valor: 'n/a', unidad: 'ug/m3' },
+  ]);
+  assert.equal(filas.length, 2);
+  assert.equal(filas[0].valor, 12.5);
+  assert.equal(filas[0].unidad, 'µg/m³');
+  assert.equal(filas[0].origen, 'manual');
+  assert.equal(filas[1].unidad, 'ppm');
+  assert.equal(filas[1].origen, 'manual');
+  assert.deepEqual(normalizarMediciones(null), []);
+});
+
+test('normalizarMeteorologia conserva campos opcionales y unidad por defecto', () => {
+  const filas = normalizarMeteorologia([
+    {
+      id: 7, estacion_id: 'abc', fecha_hora: '2026-01-02T10:00:00Z',
+      temperatura_c: '21.5', velocidad_viento: '3.2', unidad_viento: 'km/h',
+      direccion_viento_grados: 180, direccion_cardinal: 'S',
+    },
+    { id: 8, estacion_id: 'def', fecha: '2026-01-02T11:00:00Z' },
+    { id: 9, estacion_id: 'ghi' },
+  ]);
+  assert.equal(filas.length, 2);
+  assert.equal(filas[0].temperatura, '21.5');
+  assert.equal(filas[0].viento, '3.2');
+  assert.equal(filas[0].unidadViento, 'km/h');
+  assert.equal(filas[0].direccion, 'S');
+  assert.equal(filas[1].unidadViento, 'm/s');
+  assert.equal(filas[1].temperatura, null);
+  assert.deepEqual(normalizarMeteorologia(undefined), []);
 });
