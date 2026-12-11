@@ -3,47 +3,9 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { elevacionEn, crearTexturaTerreno } from './terrain.js';
 import { componerTextura } from './interpolation.js';
-import { colorDe, fmtNumero } from './colors.js';
+import { colorDe } from './colors.js';
 
 const ANCHO = 10;
-
-// Etiqueta de texto flotante para las estaciones del terreno 3D (RF-02.6).
-function crearEtiquetaSprite(texto) {
-  const canvas = document.createElement('canvas');
-  const medir = canvas.getContext('2d');
-  const fuente = '600 30px system-ui, -apple-system, Segoe UI, sans-serif';
-  medir.font = fuente;
-  const ancho = Math.ceil(medir.measureText(texto).width) + 26;
-  const alto = 46;
-  canvas.width = ancho;
-  canvas.height = alto;
-  const ctx = canvas.getContext('2d');
-  ctx.font = fuente;
-  ctx.fillStyle = 'rgba(15, 48, 45, 0.9)';
-  if (typeof ctx.roundRect === 'function') {
-    ctx.beginPath();
-    ctx.roundRect(0, 0, ancho, alto, 12);
-    ctx.fill();
-  } else {
-    ctx.fillRect(0, 0, ancho, alto);
-  }
-  ctx.fillStyle = '#ffffff';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(texto, ancho / 2, alto / 2 + 1);
-
-  const textura = new THREE.CanvasTexture(canvas);
-  textura.colorSpace = THREE.SRGBColorSpace;
-  const material = new THREE.SpriteMaterial({
-    map: textura,
-    transparent: true,
-    depthTest: false,
-  });
-  const sprite = new THREE.Sprite(material);
-  const escala = 0.011;
-  sprite.scale.set(ancho * escala, alto * escala, 1);
-  return sprite;
-}
 
 export class Viewer3D {
   constructor(box) {
@@ -85,28 +47,10 @@ export class Viewer3D {
     this.observer = new ResizeObserver(() => this.resize());
     this.observer.observe(box);
     this.resize();
-
-    // El visor arranca pausado: al iniciar se muestra el mapa 2D. main.js llama
-    // a reanudar()/pausar() al cambiar de pestaña para no gastar GPU y batería
-    // renderizando una vista oculta.
-    this.activo = false;
-    this._bucle = () => {
+    this.renderer.setAnimationLoop(() => {
       this.controls.update();
       this.renderer.render(this.scene, this.camera);
-    };
-  }
-
-  reanudar() {
-    if (this.activo) return;
-    this.activo = true;
-    this.resize();
-    this.renderer.setAnimationLoop(this._bucle);
-  }
-
-  pausar() {
-    if (!this.activo) return;
-    this.activo = false;
-    this.renderer.setAnimationLoop(null);
+    });
   }
 
   resize() {
@@ -216,15 +160,10 @@ export class Viewer3D {
   _limpiarEstaciones() {
     for (const obj of this.grupoEst.children) {
       this.grupoEst.remove(obj);
-      if (obj.isSprite) {
-        obj.material?.map?.dispose?.();
-        obj.material?.dispose?.();
-      } else {
-        obj.geometry?.dispose();
-        if (obj.material) {
-          obj.material.map?.dispose?.();
-          obj.material.dispose();
-        }
+      obj.geometry?.dispose();
+      if (obj.material) {
+        obj.material.map?.dispose?.();
+        obj.material.dispose();
       }
     }
   }
@@ -260,12 +199,7 @@ export class Viewer3D {
       const bola = new THREE.Mesh(new THREE.SphereGeometry(0.16, 20, 16), material);
       bola.position.set(x, y + 0.85, z);
 
-      const etiqueta = crearEtiquetaSprite(
-        Number.isFinite(Number(v)) ? `${est.codigo} · ${fmtNumero(v, 1)}` : est.codigo,
-      );
-      etiqueta.position.set(x, y + 1.35, z);
-
-      this.grupoEst.add(poste, bola, etiqueta);
+      this.grupoEst.add(poste, bola);
     }
   }
 
