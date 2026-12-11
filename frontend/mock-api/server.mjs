@@ -57,6 +57,8 @@ const ROLES = ['administrador', 'tecnico_ambiental', 'analista_ambiental', 'usua
 const PERMISOS = {
   estaciones: ['administrador', 'tecnico_ambiental'],
   mediciones: ['administrador', 'tecnico_ambiental'],
+  puntos: ['administrador', 'tecnico_ambiental', 'analista_ambiental'],
+  puntosEditar: ['administrador', 'analista_ambiental'],
   zonas: ['administrador', 'analista_ambiental'],
   usuarios: ['administrador'],
   umbrales: ['administrador'],
@@ -88,6 +90,26 @@ const USUARIOS = [
 }));
 
 const MEDICIONES = [];
+// Puntos geográficos mutables para probar el CRUD y la importación.
+const PUNTOS = [
+  { id: 'p1', nombre: 'Mirador Norte', descripcion: 'Punto de referencia', latitud: 16.755, longitud: -92.635, elevacion_msnm: 2210 },
+  { id: 'p2', nombre: 'Parque Central', descripcion: 'Punto de referencia', latitud: 16.737, longitud: -92.638, elevacion_msnm: 2120 },
+  { id: 'p3', nombre: 'Reserva El Zapotal', descripcion: 'Punto de referencia', latitud: 16.725, longitud: -92.605, elevacion_msnm: 2300 },
+];
+// Observaciones meteorológicas sembradas para probar listado, edición y borrado.
+const METEO = ESTACIONES.flatMap((e, i) => [0, 1].map((k) => ({
+  id: `met-${i + 1}-${k + 1}`,
+  estacion_id: e.id,
+  fecha_hora: new Date(Date.now() - (k * 3 + 1) * 3600000).toISOString(),
+  temperatura_c: +(17 + i * 0.4 + k * 1.3).toFixed(1),
+  velocidad_viento: +(1.5 + i * 0.2 + k).toFixed(1),
+  unidad_viento: 'm/s',
+  direccion_viento_grados: (i * 40 + k * 75) % 360,
+  direccion_cardinal: ['N', 'NE', 'E', 'SE', 'S', 'SO', 'O', 'NO'][(i + k) % 8],
+})));
+// Ajustes y bajas sobre las lecturas sintéticas de contaminantes del GET.
+const MED_OVERRIDES = new Map();
+const MED_BORRADAS = new Set();
 const DEMS = [{
   id: 'dem-1', nombre: 'DEM San Cristóbal', formato: 'png',
   resolucion_metros: 30, elevacion_min_msnm: 2000, elevacion_max_msnm: 2600,
@@ -132,6 +154,31 @@ async function leerJSON(req) {
 
 function sinPermiso(res) {
   return json(res, 403, { detail: 'No tienes permisos para esta operación.' });
+}
+
+function cardinalDeGrados(grados) {
+  const n = ((Number(grados) % 360) + 360) % 360;
+  return ['N', 'NE', 'E', 'SE', 'S', 'SO', 'O', 'NO'][Math.round(n / 45) % 8];
+}
+
+// Extrae el primer archivo de un cuerpo multipart/form-data conservando los bytes.
+function extraerArchivoMultipart(buffer, contentType = '') {
+  const mBoundary = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(contentType || '');
+  if (!mBoundary) return { nombre: 'archivo', contenido: buffer };
+  const boundary = `--${(mBoundary[1] || mBoundary[2]).trim()}`;
+  const texto = buffer.toString('latin1');
+  for (const seccion of texto.split(boundary)) {
+    const sep = seccion.indexOf('\r\n\r\n');
+    if (sep < 0) continue;
+    const cabeceras = seccion.slice(0, sep);
+    if (!/filename=/i.test(cabeceras)) continue;
+    const mNombre = /filename="([^"]*)"/i.exec(cabeceras);
+    let cuerpo = seccion.slice(sep + 4);
+    if (cuerpo.endsWith('\r\n')) cuerpo = cuerpo.slice(0, -2);
+    if (cuerpo.startsWith('\r\n')) cuerpo = cuerpo.slice(2);
+    return { nombre: mNombre ? mNombre[1] : 'archivo', contenido: Buffer.from(cuerpo, 'latin1') };
+  }
+  return { nombre: 'archivo', contenido: buffer };
 }
 
 
@@ -322,6 +369,19 @@ const server = http.createServer(async (req, res) => {
     const usuario = USUARIOS.find((u) => u.rol === rol && u.activo) || USUARIOS[0];
     return json(res, 200, usuario);
   }
+  if (path === '/api/v1/auth/cambiar-password' && req.method === 'PATCH') {
+    const d = await leerJSON(req);
+    if (!d.password_actual || !d.password_nuevo) {
+      return json(res, 422, { detail: 'Debes indicar la contraseña actual y la nueva.' });
+    }
+    if (String(d.password_nuevo).length < 8) {
+      return json(res, 422, { detail: 'La nueva contraseña debe tener al menos 8 caracteres.' });
+    }
+    if (d.password_actual === d.password_nuevo) {
+      return json(res, 422, { detail: 'La nueva contraseña debe ser distinta de la actual.' });
+    }
+    return json(res, 200, { detail: 'Contraseña actualizada correctamente.' });
+  }
   if (path === '/api/v1/estaciones' && req.method === 'GET') {
     const activa = url.searchParams.get('activa');
     const lista = activa == null
@@ -373,12 +433,102 @@ const server = http.createServer(async (req, res) => {
     est.actualizado_en = ahora();
     return json(res, 200, est);
   }
-  if (path === '/api/v1/puntos-geograficos') {
-    return json(res, 200, [
-      { id: 'p1', nombre: 'Mirador Norte', descripcion: 'Punto de referencia', latitud: 16.755, longitud: -92.635, elevacion_msnm: 2210 },
-      { id: 'p2', nombre: 'Parque Central', descripcion: 'Punto de referencia', latitud: 16.737, longitud: -92.638, elevacion_msnm: 2120 },
-      { id: 'p3', nombre: 'Reserva El Zapotal', descripcion: 'Punto de referencia', latitud: 16.725, longitud: -92.605, elevacion_msnm: 2300 },
-    ]);
+  if (path === '/api/v1/puntos-geograficos' && req.method === 'GET') {
+    return json(res, 200, PUNTOS);
+  }
+  if (path === '/api/v1/puntos-geograficos' && req.method === 'POST') {
+    if (!puede(rol, 'puntos')) return sinPermiso(res);
+    const d = await leerJSON(req);
+    if (!d.nombre || d.latitud == null || d.longitud == null) {
+      return json(res, 422, { detail: 'El punto requiere nombre, latitud y longitud.' });
+    }
+    const punto = {
+      id: nuevoId('pto'), nombre: d.nombre, descripcion: d.descripcion || null,
+      latitud: Number(d.latitud), longitud: Number(d.longitud),
+      elevacion_msnm: Number(d.elevacion_msnm ?? 0), zona_id: d.zona_id || null,
+      origen_dato: d.origen_dato || 'manual', creado_en: ahora(),
+    };
+    PUNTOS.push(punto);
+    return json(res, 201, punto);
+  }
+  if (path === '/api/v1/puntos-geograficos/importar' && req.method === 'POST') {
+    if (!puede(rol, 'puntos')) return sinPermiso(res);
+    const crudo = await leerCuerpo(req);
+    const { nombre, contenido } = extraerArchivoMultipart(crudo, req.headers['content-type']);
+    const texto = contenido.toString('utf8');
+    const errores = [];
+    let insertados = 0;
+    const agregar = (fila, numero) => {
+      const nom = String(fila.nombre || '').trim();
+      const lat = Number(fila.latitud ?? fila.lat);
+      const lon = Number(fila.longitud ?? fila.lon ?? fila.lng);
+      const elev = Number(fila.elevacion_msnm ?? fila.elevacion ?? 0);
+      if (!nom || nom.toLowerCase() === 'nan') return errores.push({ fila: numero, motivo: 'Falta el nombre del punto.' });
+      if (!Number.isFinite(lat) || lat < -90 || lat > 90) return errores.push({ fila: numero, motivo: `Latitud ${fila.latitud} fuera de rango [-90, 90].` });
+      if (!Number.isFinite(lon) || lon < -180 || lon > 180) return errores.push({ fila: numero, motivo: `Longitud ${fila.longitud} fuera de rango [-180, 180].` });
+      if (!Number.isFinite(elev) || elev < -500 || elev > 9000) return errores.push({ fila: numero, motivo: `Elevación ${fila.elevacion_msnm} fuera de rango [-500, 9000].` });
+      PUNTOS.push({
+        id: nuevoId('pto'), nombre: nom, descripcion: fila.descripcion || null,
+        latitud: lat, longitud: lon, elevacion_msnm: elev,
+        zona_id: fila.zona_id || null, origen_dato: fila.origen_dato || 'csv', creado_en: ahora(),
+      });
+      insertados++;
+    };
+    try {
+      if (/\.geojson$|\.json$/i.test(nombre)) {
+        const data = JSON.parse(texto);
+        if (data.type !== 'FeatureCollection') {
+          return json(res, 400, { detail: 'El GeoJSON debe ser una FeatureCollection.' });
+        }
+        data.features.forEach((f, i) => {
+          const props = { ...(f.properties || {}) };
+          const coords = f.geometry?.coordinates || [];
+          if (f.geometry?.type === 'Point' && coords.length >= 2) {
+            props.longitud = coords[0];
+            props.latitud = coords[1];
+            if (coords.length >= 3 && props.elevacion_msnm == null) props.elevacion_msnm = coords[2];
+          }
+          agregar({ ...props, origen_dato: 'geojson' }, i + 1);
+        });
+      } else {
+        const lineas = texto.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+        const cabeceras = (lineas.shift() || '').split(',').map((c) => c.trim().toLowerCase());
+        if (!cabeceras.includes('nombre') || !(cabeceras.includes('latitud') || cabeceras.includes('lat'))) {
+          return json(res, 400, { detail: 'El archivo debe incluir columnas nombre, latitud y longitud.' });
+        }
+        lineas.forEach((linea, i) => {
+          const cols = linea.split(',').map((c) => c.trim());
+          const fila = Object.fromEntries(cabeceras.map((c, j) => [c, cols[j]]));
+          agregar(fila, i + 2);
+        });
+      }
+    } catch {
+      return json(res, 400, { detail: 'No se pudo leer el archivo.' });
+    }
+    return json(res, 200, { insertados, errores });
+  }
+  const mPunto = path.match(/^\/api\/v1\/puntos-geograficos\/([^/]+)$/);
+  if (mPunto && (req.method === 'PATCH' || req.method === 'PUT')) {
+    if (!puede(rol, 'puntosEditar')) return sinPermiso(res);
+    const punto = PUNTOS.find((p) => p.id === mPunto[1]);
+    if (!punto) return json(res, 404, { detail: 'Punto geográfico no encontrado.' });
+    const d = await leerJSON(req);
+    for (const campo of ['nombre', 'descripcion', 'zona_id']) {
+      if (d[campo] !== undefined) punto[campo] = d[campo];
+    }
+    if (d.latitud != null) punto.latitud = Number(d.latitud);
+    if (d.longitud != null) punto.longitud = Number(d.longitud);
+    if (d.elevacion_msnm != null) punto.elevacion_msnm = Number(d.elevacion_msnm);
+    punto.actualizado_en = ahora();
+    return json(res, 200, punto);
+  }
+  if (mPunto && req.method === 'DELETE') {
+    if (!puede(rol, 'puntosEditar')) return sinPermiso(res);
+    const i = PUNTOS.findIndex((p) => p.id === mPunto[1]);
+    if (i < 0) return json(res, 404, { detail: 'Punto geográfico no encontrado.' });
+    PUNTOS.splice(i, 1);
+    res.writeHead(204, { 'Access-Control-Allow-Origin': '*' });
+    return res.end();
   }
   if (path === '/api/v1/zonas' && req.method === 'GET') return json(res, 200, ZONAS);
   if (path === '/api/v1/zonas' && req.method === 'POST') {
@@ -482,11 +632,14 @@ const server = http.createServer(async (req, res) => {
   if (path === '/api/v1/mediciones/contaminantes' && req.method === 'GET') {
     const cont = q.contaminante || 'PM2.5';
     const fecha = q.fecha_inicio ? new Date(new Date(q.fecha_inicio).getTime() + 30 * 60000) : new Date();
-    const base = ESTACIONES.filter((e) => e.activa).map((e) => ({
-      id: `m-${e.id}`, estacion_id: e.id, contaminante: cont,
-      valor: valorDe(e, cont, fecha), unidad: cont === 'CO' ? 'ppm' : 'ug/m3',
-      fecha_hora: fecha.toISOString(), tipo_dato: 'medido',
-    }));
+    const base = ESTACIONES.filter((e) => e.activa).map((e) => {
+      const id = `m-${e.id}-${cont}`;
+      return MED_OVERRIDES.get(id) || {
+        id, estacion_id: e.id, contaminante: cont,
+        valor: valorDe(e, cont, fecha), unidad: cont === 'CO' ? 'ppm' : 'ug/m3',
+        fecha_hora: fecha.toISOString(), tipo_dato: 'medido',
+      };
+    }).filter((m) => !MED_BORRADAS.has(m.id));
     const manuales = MEDICIONES.filter((m) => m.contaminante === cont);
     return json(res, 200, [...base, ...manuales]);
   }
@@ -507,37 +660,142 @@ const server = http.createServer(async (req, res) => {
     MEDICIONES.push(med);
     return json(res, 201, med);
   }
+  const mMedicion = path.match(/^\/api\/v1\/mediciones\/contaminantes\/([^/]+)$/);
+  if (mMedicion && req.method === 'PATCH') {
+    if (!puede(rol, 'mediciones')) return sinPermiso(res);
+    const id = decodeURIComponent(mMedicion[1]);
+    const d = await leerJSON(req);
+    const manual = MEDICIONES.find((m) => String(m.id) === id);
+    if (manual) {
+      if (d.fecha_hora != null) manual.fecha_hora = d.fecha_hora;
+      if (d.valor != null) manual.valor = Number(d.valor);
+      if (d.unidad != null) manual.unidad = d.unidad;
+      return json(res, 200, manual);
+    }
+    const mSintetica = /^m-(est-\d+)-(.+)$/.exec(id);
+    if (!mSintetica) return json(res, 404, { detail: 'Medición de contaminante no encontrada.' });
+    const [, estId, cont] = mSintetica;
+    const est = ESTACIONES.find((e) => e.id === estId);
+    if (!est) return json(res, 404, { detail: 'Medición de contaminante no encontrada.' });
+    const actual = MED_OVERRIDES.get(id) || {
+      id, estacion_id: estId, contaminante: cont,
+      valor: valorDe(est, cont, new Date()), unidad: cont === 'CO' ? 'ppm' : 'ug/m3',
+      fecha_hora: new Date().toISOString(), tipo_dato: 'medido',
+    };
+    if (d.fecha_hora != null) actual.fecha_hora = d.fecha_hora;
+    if (d.valor != null) actual.valor = Number(d.valor);
+    if (d.unidad != null) actual.unidad = d.unidad;
+    MED_OVERRIDES.set(id, actual);
+    return json(res, 200, actual);
+  }
+  if (mMedicion && req.method === 'DELETE') {
+    if (!puede(rol, 'mediciones')) return sinPermiso(res);
+    const id = decodeURIComponent(mMedicion[1]);
+    const i = MEDICIONES.findIndex((m) => String(m.id) === id);
+    if (i >= 0) {
+      MEDICIONES.splice(i, 1);
+    } else if (/^m-est-\d+-/.test(id)) {
+      MED_BORRADAS.add(id);
+      MED_OVERRIDES.delete(id);
+    } else {
+      return json(res, 404, { detail: 'Medición de contaminante no encontrada.' });
+    }
+    return json(res, 200, { detail: 'Medición eliminada correctamente.' });
+  }
   if (path === '/api/v1/mediciones/importar' && req.method === 'POST') {
     if (!puede(rol, 'mediciones')) return sinPermiso(res);
-    const texto = (await leerCuerpo(req)).toString('utf8');
+    const crudo = await leerCuerpo(req);
+    const { contenido } = extraerArchivoMultipart(crudo, req.headers['content-type']);
+    const texto = contenido.toString('utf8');
     const lineas = texto.split(/\r?\n/).map((l) => l.trim());
     const cab = lineas.findIndex((l) => /codigo_estacion/i.test(l));
     let insertados = 0;
     const errores = [];
-    if (cab >= 0) {
-      for (let i = cab + 1; i < lineas.length; i++) {
-        const linea = lineas[i];
-        if (!linea || linea.startsWith('--')) break;
-        const cols = linea.split(',').map((s) => s.trim());
-        if (cols.length < 5) {
-          errores.push({ fila: i + 1, motivo: 'Columnas insuficientes.' });
-          continue;
-        }
-        const [codigo, fecha, cont, valor, unidad] = cols;
-        const est = ESTACIONES.find((e) => e.codigo === codigo);
-        const num = Number(valor);
-        if (!est) { errores.push({ fila: i + 1, motivo: `Estación ${codigo} no existe.` }); continue; }
-        if (!Number.isFinite(num)) { errores.push({ fila: i + 1, motivo: 'Valor no numérico.' }); continue; }
-        MEDICIONES.push({
-          id: nuevoId('med'), estacion_id: est.id,
-          fecha_hora: new Date(fecha).toISOString(), contaminante: cont,
-          valor: num, unidad: unidad || (cont === 'CO' ? 'ppm' : 'ug/m3'),
-          origen: 'importado', tipo_dato: 'medido', creado_en: ahora(),
-        });
-        insertados++;
+    if (cab < 0) {
+      return json(res, 200, { insertados: 0, errores: [{ fila: 1, motivo: 'Falta la cabecera codigo_estacion,fecha_hora,contaminante,valor,unidad.' }], total: 1 });
+    }
+    for (let i = cab + 1; i < lineas.length; i++) {
+      const linea = lineas[i];
+      if (!linea) continue;
+      const cols = linea.split(',').map((s) => s.trim());
+      if (cols.length < 5) {
+        errores.push({ fila: i + 1, motivo: 'Columnas insuficientes.' });
+        continue;
       }
+      const [codigo, fecha, cont, valor, unidad] = cols;
+      const est = ESTACIONES.find((e) => e.codigo === codigo);
+      const num = Number(valor);
+      if (!est) { errores.push({ fila: i + 1, motivo: `Estación ${codigo} no existe.` }); continue; }
+      if (!Number.isFinite(num)) { errores.push({ fila: i + 1, motivo: 'Valor no numérico.' }); continue; }
+      MEDICIONES.push({
+        id: nuevoId('med'), estacion_id: est.id,
+        fecha_hora: new Date(fecha).toISOString(), contaminante: cont,
+        valor: num, unidad: unidad || (cont === 'CO' ? 'ppm' : 'ug/m3'),
+        origen: 'importado', tipo_dato: 'medido', creado_en: ahora(),
+      });
+      insertados++;
     }
     return json(res, 200, { insertados, errores, total: insertados + errores.length });
+  }
+  if (path === '/api/v1/mediciones/meteorologia' && req.method === 'GET') {
+    let lista = METEO.filter((m) => !q.estacion_id || m.estacion_id === q.estacion_id);
+    if (q.fecha_inicio) {
+      const desde = new Date(q.fecha_inicio).getTime();
+      lista = lista.filter((m) => new Date(m.fecha_hora).getTime() >= desde);
+    }
+    if (q.fecha_fin) {
+      const hasta = new Date(q.fecha_fin).getTime();
+      lista = lista.filter((m) => new Date(m.fecha_hora).getTime() <= hasta);
+    }
+    const orden = [...lista].sort((a, b) => new Date(b.fecha_hora) - new Date(a.fecha_hora));
+    const offset = Number(q.offset) || 0;
+    const limit = Math.min(Number(q.limit) || 200, 1000);
+    return json(res, 200, orden.slice(offset, offset + limit));
+  }
+  if (path === '/api/v1/mediciones/meteorologia' && req.method === 'POST') {
+    if (!puede(rol, 'mediciones')) return sinPermiso(res);
+    const d = await leerJSON(req);
+    if (!d.estacion_id || !d.fecha_hora || d.temperatura_c == null || d.velocidad_viento == null) {
+      return json(res, 422, { detail: 'Datos meteorológicos incompletos.' });
+    }
+    if (d.unidad_viento && !['m/s', 'km/h'].includes(d.unidad_viento)) {
+      return json(res, 422, { detail: 'La unidad de viento debe ser m/s o km/h.' });
+    }
+    const cardinal = d.direccion_cardinal
+      || (d.direccion_viento_grados != null ? cardinalDeGrados(d.direccion_viento_grados) : null);
+    const met = {
+      id: nuevoId('met'), estacion_id: d.estacion_id, fecha_hora: d.fecha_hora,
+      temperatura_c: Number(d.temperatura_c), velocidad_viento: Number(d.velocidad_viento),
+      unidad_viento: d.unidad_viento || 'm/s',
+      direccion_viento_grados: d.direccion_viento_grados != null ? Number(d.direccion_viento_grados) : null,
+      direccion_cardinal: cardinal, creado_en: ahora(),
+    };
+    METEO.push(met);
+    return json(res, 201, met);
+  }
+  const mMeteo = path.match(/^\/api\/v1\/mediciones\/meteorologia\/([^/]+)$/);
+  if (mMeteo && req.method === 'PATCH') {
+    if (!puede(rol, 'mediciones')) return sinPermiso(res);
+    const met = METEO.find((m) => String(m.id) === mMeteo[1]);
+    if (!met) return json(res, 404, { detail: 'Registro meteorológico no encontrado.' });
+    const d = await leerJSON(req);
+    for (const campo of ['temperatura_c', 'velocidad_viento']) {
+      if (d[campo] != null) met[campo] = Number(d[campo]);
+    }
+    if (d.unidad_viento != null) met.unidad_viento = d.unidad_viento;
+    if (d.direccion_viento_grados != null) {
+      met.direccion_viento_grados = Number(d.direccion_viento_grados);
+      met.direccion_cardinal = cardinalDeGrados(d.direccion_viento_grados);
+    }
+    if (d.direccion_cardinal != null) met.direccion_cardinal = d.direccion_cardinal;
+    return json(res, 200, met);
+  }
+  if (mMeteo && req.method === 'DELETE') {
+    if (!puede(rol, 'mediciones')) return sinPermiso(res);
+    const i = METEO.findIndex((m) => String(m.id) === mMeteo[1]);
+    if (i < 0) return json(res, 404, { detail: 'Registro meteorológico no encontrado.' });
+    METEO.splice(i, 1);
+    return json(res, 200, { detail: 'Registro meteorológico eliminado correctamente.' });
   }
   if (path === '/api/v1/mapas/interpolar' && req.method === 'POST') {
     let body = '';
