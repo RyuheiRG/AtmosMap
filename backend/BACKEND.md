@@ -165,3 +165,40 @@ Endpoint: `POST /api/v1/mapas/interpolar`
    ```
 9. Validar en vivo `https://atmosmap.ddns.net/docs` y `https://atmosmap.ddns.net/api/v1/health`.
 10. Verificar conectividad pública: desde tu equipo, `curl -I http://atmosmap.ddns.net` debe responder (aunque sea `502` mientras el backend no esté listo). Si da *Could not connect*, revisar que Nginx esté activo (`sudo systemctl status nginx`) y que el Security Group permita `80` y `443` desde `0.0.0.0/0`. El puerto `22` debe quedar restringido a la IP del administrador.
+
+### Checklist del día de la presentación
+
+El frontend vive en Vercel y siempre está disponible, pero **la API solo funciona si la
+EC2 y la instancia de RDS están encendidas**. En *AWS Academy Learner Lab* hay que
+volver a encenderlas cada sesión; no basta con abrir el laboratorio.
+
+1. **Start Lab** y esperar a que el indicador esté en verde.
+2. En la consola de EC2, comprobar que la instancia está en estado `Running`.
+3. En la consola de RDS, comprobar que `atmosmap-db` está en estado `Available`; si está
+   `Stopped`, usar **Actions → Start**. Tarda entre 5 y 10 minutos en aceptar conexiones.
+4. Comprobar que la IP elástica `100.30.69.210` sigue asociada a la instancia. Si el
+   laboratorio la reasignó, actualizar el host `atmosmap` en No-IP con la nueva IP
+   (`curl -s https://checkip.amazonaws.com` en la EC2).
+5. En la EC2, ejecutar el verificador; si todo sale `[ OK ]`, no hay nada más que hacer:
+   ```bash
+   cd ~/AtmosMap
+   bash backend/scripts/preflight_demo.sh
+   ```
+6. Desde el equipo de la presentación, abrir el frontend y confirmar el inicio de sesión:
+   `https://atmos-map-eight.vercel.app`.
+
+Docker tiene `restart: unless-stopped` y Nginx está habilitado con `systemctl`, por lo que
+el backend arranca solo al encender la instancia. Solo hay que intervenir si el script
+marca `[FALLO]`:
+
+| Fallo del script | Comando |
+| :--- | :--- |
+| `docker detenido` | `sudo systemctl start docker` |
+| `atmosmap_api no existe` | `docker compose -f docker-compose.prod.yml up -d` |
+| `la API no responde` | `docker compose -f docker-compose.prod.yml logs --tail=50 backend` |
+| `nginx detenido` | `sudo systemctl start nginx` |
+| `el DNS no coincide` | Actualizar el host en No-IP con `curl -s https://checkip.amazonaws.com` |
+
+> La sesión del laboratorio tiene duración limitada y se cierra sola. Para una
+> presentación de las 9:00 a.m. conviene **iniciar el laboratorio esa misma mañana**
+> (unos 20 minutos antes), no el día anterior.
