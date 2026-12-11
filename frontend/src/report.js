@@ -16,6 +16,16 @@ const descargar = (url, nombre) => {
   a.remove();
 };
 
+// Descarga directa de un documento jsPDF ya generado.
+export function descargarPDF(pdf, nombre) {
+  pdf.save(nombre);
+}
+
+// URL de objeto para previsualizar el PDF en un <iframe> sin descargarlo.
+export function urlPDF(pdf) {
+  return URL.createObjectURL(pdf.output('blob'));
+}
+
 const sello = () => new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
 
 const fechaBonita = (f) => {
@@ -385,7 +395,7 @@ export function reportePorContaminante(cont, fecha, estaciones, valores, opcione
   pdf.setTextColor(100, 112, 112);
   pdf.text('La superficie coloreada del mapa corresponde a valores estimados por interpolación; la tabla lista mediciones reales.', 10, y, { maxWidth: 190 });
   pie(pdf);
-  pdf.save(`reporte-${c}-${sello()}.pdf`);
+  return { pdf, nombre: `reporte-${c}-${sello()}.pdf` };
 }
 
 export function reportePorEstacion(est, historial, opciones = {}) {
@@ -479,7 +489,7 @@ export function reportePorEstacion(est, historial, opciones = {}) {
   }
 
   pie(pdf);
-  pdf.save(`reporte-estacion-${est.codigo}-${sello()}.pdf`);
+  return { pdf, nombre: `reporte-estacion-${est.codigo}-${sello()}.pdf` };
 }
 
 export function reporteZonasCriticas(cont, fecha, datos, opciones = {}) {
@@ -517,5 +527,5 @@ export function reporteZonasCriticas(cont, fecha, datos, opciones = {}) {
     [56, 34, 34, 40, 26],
   );
   pie(pdf);
-  pdf.save(`zonas-criticas-${c}-${sello()}.pdf`);
+  return { pdf, nombre: `zonas-criticas-${c}-${sello()}.pdf` };
 }

@@ -7,24 +7,11 @@
 //   https://host/api/v1        -> se usa tal cual
 import { unidadBonita, normalizarContaminante, UMBRALES } from './colors.js';
 import { demDesdeTerrarium } from './terrain.js';
+import { ApiError, normalizarBase, normalizarInterpolacion, normalizarMediciones, normalizarMeteorologia } from './contratos.js';
 
-export class ApiError extends Error {
-  constructor(message, status = 0, detail = '') {
-    super(message);
-    this.name = 'ApiError';
-    this.status = status;
-    this.detail = detail;
-  }
-}
-
-export function normalizarBase(raw) {
-  let s = String(raw || '').trim().replace(/\/+$/, '');
-  if (!s) return '';
-  if (!/^https?:\/\//i.test(s) && !s.startsWith('/')) s = `https://${s}`;
-  if (/\/api\/v1$/i.test(s)) return s;
-  if (/\/api$/i.test(s)) return `${s}/v1`;
-  return `${s}/api/v1`;
-}
+// Se re-exportan para conservar la API pública del cliente (main.js importa
+// ApiError desde aquí) y permitir probar las funciones puras por separado.
+export { ApiError, normalizarBase, normalizarInterpolacion, normalizarMediciones, normalizarMeteorologia };
 
 export const API_BASE = normalizarBase(import.meta.env.VITE_API_URL || '');
 export const apiConfigurada = Boolean(API_BASE);
@@ -172,6 +159,13 @@ export async function getMe() {
   return get('/auth/me');
 }
 
+export async function cambiarPassword(passwordActual, passwordNuevo) {
+  return patch('/auth/cambiar-password', {
+    password_actual: passwordActual,
+    password_nuevo: passwordNuevo,
+  });
+}
+
 // ---------- Catálogos ----------
 export async function getEstaciones() {
   const data = await get('/estaciones', { activa: true });
@@ -223,6 +217,24 @@ export async function getPuntosGeograficos() {
     elevacion: Number(p.elevacion_msnm ?? p.elevacion),
     zona_id: p.zona_id ?? null,
   })).filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lon));
+}
+
+export async function crearPunto(payload) {
+  return post('/puntos-geograficos', { ...payload, origen_dato: 'manual' });
+}
+
+export async function actualizarPunto(id, payload) {
+  return patch(`/puntos-geograficos/${encodeURIComponent(id)}`, payload);
+}
+
+export async function eliminarPunto(id) {
+  return del(`/puntos-geograficos/${encodeURIComponent(id)}`);
+}
+
+export async function importarPuntos(file) {
+  const fd = new FormData();
+  fd.append('file', file, file.name);
+  return peticionFormData('/puntos-geograficos/importar', fd);
 }
 
 export async function getZonas() {
@@ -306,10 +318,59 @@ export async function crearMedicion(payload) {
   return post('/mediciones/contaminantes', payload);
 }
 
+// Consulta tabular de mediciones (RF-04.7). A diferencia de getMediciones(),
+// devuelve todos los registros del filtro, no solo el más cercano por estación.
+export async function listarMediciones({ contaminante, estacionId, fechaInicio, fechaFin, limit = 200, offset = 0 } = {}) {
+  const data = await get('/mediciones/contaminantes', {
+    contaminante: contaminante || undefined,
+    estacion_id: estacionId || undefined,
+    fecha_inicio: fechaInicio || undefined,
+    fecha_fin: fechaFin || undefined,
+    limit,
+    offset,
+  });
+  return normalizarMediciones(data);
+}
+
+export async function actualizarMedicion(id, payload) {
+  const data = await patch(`/mediciones/contaminantes/${encodeURIComponent(id)}`, payload);
+  return normalizarMediciones([data])[0] || data;
+}
+
+export async function eliminarMedicion(id) {
+  return del(`/mediciones/contaminantes/${encodeURIComponent(id)}`);
+}
+
 export async function importarMediciones(file) {
   const fd = new FormData();
   fd.append('file', file, file.name);
   return peticionFormData('/mediciones/importar', fd);
+}
+
+// ---------- Variables meteorológicas (RF-05) ----------
+export async function listarMeteorologia({ estacionId, fechaInicio, fechaFin, limit = 200, offset = 0 } = {}) {
+  const data = await get('/mediciones/meteorologia', {
+    estacion_id: estacionId || undefined,
+    fecha_inicio: fechaInicio || undefined,
+    fecha_fin: fechaFin || undefined,
+    limit,
+    offset,
+  });
+  return normalizarMeteorologia(data);
+}
+
+export async function crearMeteorologia(payload) {
+  const data = await post('/mediciones/meteorologia', payload);
+  return normalizarMeteorologia([data])[0] || data;
+}
+
+export async function actualizarMeteorologia(id, payload) {
+  const data = await patch(`/mediciones/meteorologia/${encodeURIComponent(id)}`, payload);
+  return normalizarMeteorologia([data])[0] || data;
+}
+
+export async function eliminarMeteorologia(id) {
+  return del(`/mediciones/meteorologia/${encodeURIComponent(id)}`);
 }
 
 export async function getInterpolacion(cont, metodo, fecha, bbox) {
@@ -324,86 +385,6 @@ export async function getInterpolacion(cont, metodo, fecha, bbox) {
     zona_id: null,
   });
   return normalizarInterpolacion(res, bbox);
-}
-
-function normalizarInterpolacion(res, bboxFallback) {
-  if (!res) throw new ApiError('La API devolvió una interpolación vacía.', 0);
-
-  // Formato simple {rows, cols, bbox, values}
-  if (res.rows && res.cols && Array.isArray(res.values)) {
-    return {
-      grid: {
-        rows: Number(res.rows),
-        cols: Number(res.cols),
-        bbox: (res.bbox || bboxFallback).map(Number),
-        values: Float32Array.from(res.values.map(Number)),
-      },
-      meta: res,
-    };
-  }
-
-  const puntos = Array.isArray(res.superficie_interpolada) ? res.superficie_interpolada : [];
-  if (!puntos.length) throw new ApiError('La API no devolvió una superficie interpolada.', 0);
-
-  let bbox = (res.bbox || bboxFallback || []).map(Number);
-  if (bbox.length !== 4 || !bbox.every(Number.isFinite)) {
-    const lons = puntos.map((p) => Number(p.longitud ?? p.lon)).filter(Number.isFinite);
-    const lats = puntos.map((p) => Number(p.latitud ?? p.lat)).filter(Number.isFinite);
-    if (!lons.length || !lats.length) throw new ApiError('La superficie interpolada no tiene coordenadas.', 0);
-    bbox = [Math.min(...lons), Math.min(...lats), Math.max(...lons), Math.max(...lats)];
-  }
-  let [w, s, e, n] = bbox;
-  if (e <= w || n <= s) throw new ApiError('El bbox de interpolación no es válido.', 0);
-
-  let cs = Number(res.cell_size_deg);
-  if (!Number.isFinite(cs) || cs <= 0) {
-    cs = Math.min((e - w) / 96, (n - s) / 96);
-  }
-  const cols = Math.max(2, Math.min(260, Math.round((e - w) / cs) + 1));
-  const rows = Math.max(2, Math.min(260, Math.round((n - s) / cs) + 1));
-  const values = new Float32Array(rows * cols).fill(NaN);
-  const conteo = new Uint16Array(rows * cols);
-
-  for (const p of puntos) {
-    const lon = Number(p.longitud ?? p.lon);
-    const lat = Number(p.latitud ?? p.lat);
-    const v = Number(p.valor);
-    if (!Number.isFinite(lon) || !Number.isFinite(lat) || !Number.isFinite(v)) continue;
-    const c = Math.round(((lon - w) / (e - w)) * (cols - 1));
-    const r = Math.round(((n - lat) / (n - s)) * (rows - 1));
-    if (c < 0 || c >= cols || r < 0 || r >= rows) continue;
-    const i = r * cols + c;
-    const prev = values[i];
-    values[i] = Number.isFinite(prev) ? (prev + v) / 2 : v;
-    conteo[i]++;
-  }
-  if (!conteo.some((c) => c > 0)) throw new ApiError('La superficie interpolada no cayó dentro del bbox.', 0);
-
-  // Rellena celdas sin dato con el promedio de sus vecinas para evitar
-  // huecos transparentes en los bordes de la malla.
-  for (let pasada = 0; pasada < 4; pasada++) {
-    const cambios = [];
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        const i = r * cols + c;
-        if (Number.isFinite(values[i])) continue;
-        let suma = 0;
-        let n = 0;
-        if (r > 0 && Number.isFinite(values[i - cols])) { suma += values[i - cols]; n++; }
-        if (r < rows - 1 && Number.isFinite(values[i + cols])) { suma += values[i + cols]; n++; }
-        if (c > 0 && Number.isFinite(values[i - 1])) { suma += values[i - 1]; n++; }
-        if (c < cols - 1 && Number.isFinite(values[i + 1])) { suma += values[i + 1]; n++; }
-        if (n) cambios.push([i, suma / n]);
-      }
-    }
-    if (!cambios.length) break;
-    for (const [i, v] of cambios) values[i] = v;
-  }
-
-  return {
-    grid: { rows, cols, bbox: [w, s, e, n], values },
-    meta: res,
-  };
 }
 
 export async function getZonasCriticas(cont, fecha) {

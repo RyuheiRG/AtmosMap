@@ -1,5 +1,6 @@
 // Gráficas ligeras para la analítica (RF-05.7 y RF-08) sin dependencias externas.
 // Se dibujan sobre <canvas> con colores del tema de AtmosMap.
+import { normalizarContaminante } from './colors.js';
 
 const TINTA = '#14302d';
 const MUTED = '#6b837f';
@@ -228,4 +229,185 @@ export function dibujarDispersion(canvas, filas, { unidad = '' } = {}) {
   ctx.fillText(unidad || '', ancho - m.der, 0);
 
   return { r: coeficientePearson(xs, ys).r, n, xLabel: usarTemp ? 'Temperatura (°C)' : 'Viento (m/s)' };
+}
+
+// Barras agrupadas para comparar dos fechas o periodos (RF-08).
+// Recibe { a: {etiqueta, stats}, b: {etiqueta, stats} } donde stats tiene
+// { max, prom, min, n } y dibuja máximo, promedio y mínimo lado a lado.
+export function dibujarComparacionFechas(canvas, { a, b } = {}, { unidad = '' } = {}) {
+  const stats = [a?.stats, b?.stats].filter((s) => s && Number.isFinite(Number(s.prom)));
+  if (!stats.length) {
+    mensaje(canvas, 'Sin datos para las fechas seleccionadas');
+    return;
+  }
+
+  const { ctx, ancho, alto } = preparar(canvas);
+  const m = { izq: 48, der: 16, arr: 34, aba: 32 };
+  const w = ancho - m.izq - m.der;
+  const h = alto - m.arr - m.aba;
+  const categorias = [
+    { clave: 'max', etiqueta: 'Máximo' },
+    { clave: 'prom', etiqueta: 'Promedio' },
+    { clave: 'min', etiqueta: 'Mínimo' },
+  ];
+  const valores = [];
+  for (const s of stats) for (const c of categorias) {
+    const v = Number(s?.[c.clave]);
+    if (Number.isFinite(v)) valores.push(v);
+  }
+  if (!valores.length) { mensaje(canvas, 'Sin valores para comparar'); return; }
+  const { min, max, marcas } = escala(0, Math.max(...valores));
+  const y = (v) => m.arr + h - ((Number(v) - min) / (max - min || 1)) * h;
+
+  // Rejilla y eje Y
+  ctx.strokeStyle = LINEA;
+  ctx.fillStyle = MUTED;
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  for (const marca of marcas) {
+    ctx.beginPath();
+    ctx.moveTo(m.izq, y(marca));
+    ctx.lineTo(ancho - m.der, y(marca));
+    ctx.stroke();
+    ctx.fillText(fmt(marca, Math.abs(max) < 10 ? 1 : 0), m.izq - 7, y(marca));
+  }
+
+  const paso = w / categorias.length;
+  const anchoBarra = Math.max(10, Math.min(38, paso * 0.26));
+  const serie = [
+    { datos: a, color: VERDE },
+    { datos: b, color: NARANJA },
+  ].filter((s) => s.datos?.stats);
+
+  categorias.forEach((cat, i) => {
+    const centro = m.izq + paso * i + paso / 2;
+    const total = serie.length * anchoBarra + (serie.length - 1) * 8;
+    serie.forEach((s, j) => {
+      const v = Number(s.datos.stats?.[cat.clave]);
+      if (!Number.isFinite(v)) return;
+      const x = centro - total / 2 + j * (anchoBarra + 8);
+      const yy = y(v);
+      ctx.fillStyle = s.color;
+      ctx.fillRect(x, yy, anchoBarra, m.arr + h - yy);
+      ctx.fillStyle = TINTA;
+      ctx.font = '10px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(fmt(v, 1), x + anchoBarra / 2, yy - 3);
+    });
+    ctx.fillStyle = MUTED;
+    ctx.font = '11px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText(cat.etiqueta, centro, alto - m.aba + 8);
+  });
+
+  // Leyenda
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  let lx = m.izq;
+  for (const s of serie) {
+    ctx.fillStyle = s.color;
+    ctx.fillRect(lx, 8, 10, 10);
+    ctx.fillStyle = TINTA;
+    ctx.font = '10px system-ui, sans-serif';
+    const texto = String(s.datos.etiqueta || '');
+    ctx.fillText(texto, lx + 14, 13);
+    lx += 18 + ctx.measureText(texto).width + 16;
+  }
+  if (unidad) {
+    ctx.fillStyle = MUTED;
+    ctx.textAlign = 'right';
+    ctx.fillText(unidad, ancho - m.der, 13);
+  }
+}
+
+// Evolución de una estación en una vista interactiva (RF-03.8).
+export function dibujarHistorial(canvas, filas, { contaminante = '', unidad = '' } = {}) {
+  const objetivo = normalizarContaminante(contaminante);
+  const puntos = (filas || [])
+    .filter((f) => !contaminante || normalizarContaminante(f.contaminante) === objetivo)
+    .map((f) => ({ t: new Date(f.fecha).getTime(), v: Number(f.valor) }))
+    .filter((p) => Number.isFinite(p.t) && Number.isFinite(p.v))
+    .sort((a, b) => a.t - b.t);
+
+  if (puntos.length < 2) {
+    mensaje(canvas, 'Sin historial suficiente para graficar');
+    return { n: puntos.length, min: null, max: null, prom: null };
+  }
+
+  const { ctx, ancho, alto } = preparar(canvas);
+  const m = { izq: 48, der: 16, arr: 18, aba: 38 };
+  const w = ancho - m.izq - m.der;
+  const h = alto - m.arr - m.aba;
+  const [lo, hi] = escala(
+    Math.min(...puntos.map((p) => p.v)),
+    Math.max(...puntos.map((p) => p.v)),
+  );
+  const t0 = puntos[0].t;
+  const t1 = puntos[puntos.length - 1].t;
+  const x = (t) => m.izq + ((t - t0) / Math.max(1, t1 - t0)) * w;
+  const y = (v) => m.arr + h - ((v - lo) / (hi - lo || 1)) * h;
+
+  ctx.strokeStyle = LINEA;
+  ctx.fillStyle = MUTED;
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  for (let i = 0; i <= 4; i++) {
+    const marca = lo + ((hi - lo) * i) / 4;
+    ctx.beginPath();
+    ctx.moveTo(m.izq, y(marca));
+    ctx.lineTo(ancho - m.der, y(marca));
+    ctx.stroke();
+    ctx.fillText(fmt(marca, Math.abs(hi) < 10 ? 1 : 0), m.izq - 7, y(marca));
+  }
+
+  // Relleno bajo la curva
+  ctx.beginPath();
+  puntos.forEach((p, i) => {
+    if (i === 0) ctx.moveTo(x(p.t), y(p.v));
+    else ctx.lineTo(x(p.t), y(p.v));
+  });
+  ctx.lineTo(x(t1), m.arr + h);
+  ctx.lineTo(x(t0), m.arr + h);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(15, 118, 110, 0.10)';
+  ctx.fill();
+
+  ctx.strokeStyle = VERDE;
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  puntos.forEach((p, i) => {
+    if (i === 0) ctx.moveTo(x(p.t), y(p.v));
+    else ctx.lineTo(x(p.t), y(p.v));
+  });
+  ctx.stroke();
+
+  ctx.fillStyle = VERDE;
+  for (const p of puntos) {
+    ctx.beginPath();
+    ctx.arc(x(p.t), y(p.v), 2.8, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.fillStyle = MUTED;
+  ctx.font = '10px system-ui, sans-serif';
+  ctx.textBaseline = 'top';
+  ctx.textAlign = 'left';
+  ctx.fillText(new Date(t0).toLocaleString('es-MX'), m.izq, alto - m.aba + 9);
+  ctx.textAlign = 'right';
+  ctx.fillText(new Date(t1).toLocaleString('es-MX'), ancho - m.der, alto - m.aba + 9);
+  if (unidad) {
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText(unidad, m.izq, 0);
+  }
+
+  const suma = puntos.reduce((a, p) => a + p.v, 0);
+  return {
+    n: puntos.length,
+    min: Math.min(...puntos.map((p) => p.v)),
+    max: Math.max(...puntos.map((p) => p.v)),
+    prom: suma / puntos.length,
+  };
 }

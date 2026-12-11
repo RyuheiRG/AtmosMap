@@ -5,15 +5,16 @@ import {
   cambiarEstadoEstacion, crearMedicion, importarMediciones, crearZona,
   actualizarZona, eliminarZona, getUsuarios, crearUsuario, actualizarUsuario,
   desactivarUsuario, getUmbrales, actualizarUmbral, compararTemporal,
-  correlacionMeteo, getInterpolacion,
+  correlacionMeteo, listarMediciones, actualizarMedicion,
+  eliminarMedicion, listarMeteorologia, crearMeteorologia, actualizarMeteorologia,
+  eliminarMeteorologia, getPuntosGeograficos, crearPunto, actualizarPunto,
+  eliminarPunto, importarPuntos,
 } from './api.js';
 import { UNIDADES, normalizarContaminante, unidadBackend, fmtNumero } from './colors.js';
-import { dibujarSerie, dibujarDispersion } from './analytics.js';
+import { dibujarSerie, dibujarDispersion, dibujarComparacionFechas } from './analytics.js';
+import { escaparHtml as esc } from './html.js';
 
 const ROLES = ['administrador', 'tecnico_ambiental', 'analista_ambiental', 'usuario_consulta'];
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => (
-  { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
-));
 
 const hoyISO = () => new Date().toISOString().slice(0, 10);
 const haceDiasISO = (n) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
@@ -36,7 +37,16 @@ export function initGestion(ctx) {
   let zonaEdit = null;
   let zonaDibujo = null;
   let zonasCache = [];
-  let cargado = { estaciones: false, mediciones: false, zonas: false, usuarios: false, umbrales: false };
+  let medicionesCache = [];
+  let metCache = [];
+  let puntosCache = [];
+  let editMedId = null;
+  let editMet = null;
+  let editPto = null;
+  let cargado = {
+    estaciones: false, mediciones: false, meteorologia: false, puntos: false,
+    zonas: false, usuarios: false, umbrales: false,
+  };
 
   const rol = () => estado.usuario?.rol || '';
   const permite = (...roles) => roles.includes(rol());
@@ -95,23 +105,27 @@ export function initGestion(ctx) {
 
   function cerrar() {
     if (mapa.modoZona) cancelarDibujo();
+    if (mapa.cancelarCoordenada) mapa.cancelarCoordenada();
     modal.classList.add('oculto');
   }
 
   async function cargarTab(tab) {
     if (tab === 'estaciones') await cargarEstaciones();
     else if (tab === 'mediciones') await cargarMediciones();
+    else if (tab === 'meteorologia') await cargarMeteorologia();
+    else if (tab === 'puntos') await cargarPuntos();
     else if (tab === 'zonas') await cargarZonas();
     else if (tab === 'usuarios') { await cargarUsuarios(); await cargarUmbrales(); }
     else if (tab === 'analitica') prepararAnalitica();
   }
 
   // ---------- Utilidades de listas ----------
-  function opcionesEstaciones(select, { todas = false } = {}) {
+  function opcionesEstaciones(select, { todas = false, vacio = null } = {}) {
     const lista = (todas ? estacionesTodas : estacionesTodas.filter((e) => e.activa))
       .map((e) => `<option value="${esc(e.id)}">${esc(e.codigo)} · ${esc(e.nombre)}${e.activa ? '' : ' (inactiva)'}</option>`)
       .join('');
-    select.innerHTML = `<option value="">${todas ? 'Selecciona una estación' : 'Todas las estaciones'}</option>${lista}`;
+    const etiqueta = vacio ?? (todas ? 'Selecciona una estación' : 'Todas las estaciones');
+    select.innerHTML = `<option value="">${esc(etiqueta)}</option>${lista}`;
   }
 
   function opcionesZonas(select, extra = 'Sin zona') {
@@ -242,37 +256,93 @@ export function initGestion(ctx) {
   async function cargarMediciones() {
     if (!estacionesTodas.length) estacionesTodas = await getTodasEstaciones();
     opcionesEstaciones($('medEstacion'), { todas: true });
+    opcionesEstaciones($('medFiltroEst'), { todas: true, vacio: 'Todas' });
     if (!$('medFecha').value) $('medFecha').value = ctx.fechaInput(new Date());
+    if (!$('medFiltroInicio').value) $('medFiltroInicio').value = haceDiasISO(7);
+    if (!$('medFiltroFin').value) $('medFiltroFin').value = hoyISO();
     actualizarUnidadMedicion();
+    await buscarMediciones();
   }
 
   function actualizarUnidadMedicion() {
-    $('medUnidad').value = unidadBackend($('medContaminante').value);
+    const cont = normalizarContaminante($('medContaminante').value);
+    const select = $('medUnidad');
+    const canonica = unidadBackend(cont);
+    const esPM = cont === 'PM2.5' || cont === 'PM10';
+    [...select.options].forEach((o) => {
+      o.disabled = esPM && o.value !== 'ug/m3';
+    });
+    if (![...select.options].some((o) => o.value === select.value && !o.disabled)) {
+      select.value = canonica;
+    }
+  }
+
+  // Valida el valor contra el rango configurado cuando la unidad coincide con
+  // la del umbral; si la unidad difiere, el backend hace la conversión.
+  function validarRangoMedicion(cont, valor, unidad) {
+    const umbral = (estado.umbrales || []).find(
+      (u) => normalizarContaminante(u.contaminante) === cont,
+    );
+    if (!umbral) return '';
+    const unidadUmbral = String(umbral.unidad || unidadDe(cont) || '').trim();
+    if (unidadUmbral && unidad !== unidadUmbral) return '';
+    const min = Number(umbral.rango_min_valido);
+    const max = Number(umbral.rango_max_valido);
+    if (Number.isFinite(min) && valor < min) {
+      return `El valor está por debajo del rango válido (${fmtNumero(min, 3)} ${unidad}).`;
+    }
+    if (Number.isFinite(max) && valor > max) {
+      return `El valor supera el rango válido (${fmtNumero(max, 3)} ${unidad}).`;
+    }
+    return '';
+  }
+
+  function limpiarFormMedicion() {
+    editMedId = null;
+    $('medValor').value = '';
+    $('medMsg').textContent = '';
+    $('btnMedGuardar').textContent = 'Registrar medición';
+    $('btnMedCancelar').classList.add('oculto');
+    actualizarUnidadMedicion();
   }
 
   async function guardarMedicion() {
     const estacion_id = $('medEstacion').value;
     const valor = Number($('medValor').value);
     const fecha = $('medFecha').value;
+    const unidad = $('medUnidad').value;
     $('medMsg').textContent = '';
     if (!estacion_id) return ($('medMsg').textContent = 'Selecciona una estación.');
     if (!Number.isFinite(valor) || valor < 0) return ($('medMsg').textContent = 'El valor debe ser un número mayor o igual a 0.');
     if (!fecha) return ($('medMsg').textContent = 'Selecciona la fecha y hora.');
 
     const cont = normalizarContaminante($('medContaminante').value);
+    const errorRango = validarRangoMedicion(cont, valor, unidad);
+    if (errorRango) return ($('medMsg').textContent = errorRango);
+
     const btn = $('btnMedGuardar');
     btn.disabled = true;
+    const editando = editMedId != null;
     try {
-      await crearMedicion({
-        estacion_id,
-        fecha_hora: new Date(fecha).toISOString(),
-        contaminante: cont,
-        valor,
-        unidad: unidadBackend(cont),
-      });
-      $('medValor').value = '';
-      $('medMsg').textContent = 'Medición registrada correctamente.';
-      setEstado(`Medición de ${cont} registrada.`, 'ok');
+      if (editando) {
+        await actualizarMedicion(editMedId, {
+          fecha_hora: new Date(fecha).toISOString(),
+          valor,
+          unidad,
+        });
+      } else {
+        await crearMedicion({
+          estacion_id,
+          fecha_hora: new Date(fecha).toISOString(),
+          contaminante: cont,
+          valor,
+          unidad,
+        });
+      }
+      limpiarFormMedicion();
+      $('medMsg').textContent = editando ? 'Medición corregida.' : 'Medición registrada correctamente.';
+      setEstado(`Medición de ${cont} ${editando ? 'actualizada' : 'registrada'}.`, 'ok');
+      await buscarMediciones();
       if (typeof ctx.refrescar === 'function') await ctx.refrescar();
     } catch (e) {
       $('medMsg').textContent = e.message;
@@ -281,11 +351,121 @@ export function initGestion(ctx) {
     }
   }
 
+  function cancelarEdicionMedicion() {
+    limpiarFormMedicion();
+    $('medMsg').textContent = 'Edición cancelada.';
+  }
+
+  async function buscarMediciones() {
+    $('medListaMsg').textContent = 'Consultando mediciones…';
+    try {
+      medicionesCache = await listarMediciones({
+        estacionId: $('medFiltroEst').value || undefined,
+        contaminante: $('medFiltroCont').value || undefined,
+        fechaInicio: $('medFiltroInicio').value ? inicioDia($('medFiltroInicio').value) : undefined,
+        fechaFin: $('medFiltroFin').value ? finDia($('medFiltroFin').value) : undefined,
+        limit: 300,
+      });
+      renderMediciones();
+      $('medListaMsg').textContent = medicionesCache.length
+        ? `${medicionesCache.length} medición(es).`
+        : 'Sin mediciones para el filtro.';
+    } catch (e) {
+      medicionesCache = [];
+      renderMediciones();
+      $('medListaMsg').textContent = e.message;
+    }
+  }
+
+  function nombreEstacion(id) {
+    return estacionesTodas.find((e) => String(e.id) === String(id))?.codigo || '—';
+  }
+
+  function renderMediciones() {
+    if (!medicionesCache.length) {
+      $('medLista').innerHTML = '<p class="ayuda">Sin registros para mostrar.</p>';
+      return;
+    }
+    const filas = medicionesCache.map((m) => `
+      <tr>
+        <td>${esc(ctx.fechaBonita ? ctx.fechaBonita(m.fecha) : m.fecha)}</td>
+        <td>${esc(nombreEstacion(m.estacion_id))}</td>
+        <td><strong>${esc(m.contaminante)}</strong></td>
+        <td>${fmtNumero(m.valor, 3)} ${esc(m.unidad)}</td>
+        <td><span class="chip-mini ${esc(m.origen) === 'manual' ? 'ok' : ''}">${esc(m.origen)}</span></td>
+        <td class="celda-acciones">
+          <button class="btn mini" type="button" data-accion="med-editar" data-id="${esc(m.id)}">Editar</button>
+          <button class="btn mini peligro" type="button" data-accion="med-eliminar" data-id="${esc(m.id)}">Eliminar</button>
+        </td>
+      </tr>`).join('');
+    $('medLista').innerHTML = `<table class="tabla">
+      <thead><tr><th>Fecha y hora</th><th>Estación</th><th>Contaminante</th><th>Valor</th><th>Origen</th><th></th></tr></thead>
+      <tbody>${filas}</tbody></table>`;
+  }
+
+  function conectarListaMediciones() {
+    const cont = $('medLista');
+    if (cont.dataset.listo) return;
+    cont.dataset.listo = '1';
+    cont.addEventListener('click', async (ev) => {
+      const btn = ev.target.closest('button[data-accion]');
+      if (!btn) return;
+      const m = medicionesCache.find((x) => String(x.id) === btn.dataset.id);
+      if (!m) return;
+      if (btn.dataset.accion === 'med-editar') {
+        editMedId = m.id;
+        $('medEstacion').value = m.estacion_id;
+        $('medContaminante').value = normalizarContaminante(m.contaminante);
+        $('medFecha').value = ctx.fechaInput ? ctx.fechaInput(new Date(m.fecha)) : String(m.fecha).slice(0, 16);
+        $('medValor').value = m.valor;
+        actualizarUnidadMedicion();
+        $('btnMedGuardar').textContent = 'Guardar cambios';
+        $('btnMedCancelar').classList.remove('oculto');
+        $('medMsg').textContent = `Corrigiendo la medición #${m.id}.`;
+      } else if (btn.dataset.accion === 'med-eliminar') {
+        if (!confirm(`¿Eliminar la medición de ${m.contaminante} del ${m.fecha}?`)) return;
+        try {
+          await eliminarMedicion(m.id);
+          $('medMsg').textContent = 'Medición eliminada.';
+          setEstado('Medición eliminada.', 'warn');
+          await buscarMediciones();
+          if (typeof ctx.refrescar === 'function') await ctx.refrescar();
+        } catch (e) {
+          $('medMsg').textContent = e.message;
+        }
+      }
+    });
+  }
+
+  const COLUMNAS_MEDICIONES = ['codigo_estacion', 'fecha_hora', 'contaminante', 'valor', 'unidad'];
+
+  async function validarArchivoMediciones(file) {
+    const nombre = String(file.name || '').toLowerCase();
+    if (!/\.(csv|xlsx|xls)$/.test(nombre)) {
+      return 'Formato no admitido. Usa un archivo .csv, .xlsx o .xls.';
+    }
+    if (!nombre.endsWith('.csv')) return '';
+    try {
+      const texto = await file.slice(0, 4096).text();
+      const primera = texto.split(/\r?\n/)[0] || '';
+      const cabeceras = primera.split(/[,;\t]/).map((c) => c.trim().toLowerCase().replace(/^"|"$/g, ''));
+      const faltantes = COLUMNAS_MEDICIONES.filter((c) => !cabeceras.includes(c));
+      if (faltantes.length) {
+        return `Faltan columnas en el CSV: ${faltantes.join(', ')}.`;
+      }
+    } catch {
+      return 'No se pudo leer el archivo CSV.';
+    }
+    return '';
+  }
+
   async function importarArchivoMediciones() {
     const file = $('medArchivo').files?.[0];
     $('medImportMsg').textContent = '';
     $('medImportDetalle').innerHTML = '';
     if (!file) return ($('medImportMsg').textContent = 'Selecciona un archivo CSV o Excel.');
+    const error = await validarArchivoMediciones(file);
+    if (error) return ($('medImportMsg').textContent = error);
     const btn = $('btnMedImportar');
     btn.disabled = true;
     btn.textContent = 'Importando…';
@@ -300,6 +480,7 @@ export function initGestion(ctx) {
       }
       $('medArchivo').value = '';
       setEstado(`Importación: ${insertados} mediciones insertadas.`, errores.length ? 'warn' : 'ok');
+      await buscarMediciones();
       if (typeof ctx.refrescar === 'function') await ctx.refrescar();
     } catch (e) {
       $('medImportMsg').textContent = e.message;
@@ -307,6 +488,337 @@ export function initGestion(ctx) {
       btn.disabled = false;
       btn.textContent = 'Importar archivo';
     }
+  }
+
+  // ---------- Meteorología ----------
+  async function cargarMeteorologia() {
+    if (!estacionesTodas.length) estacionesTodas = await getTodasEstaciones();
+    opcionesEstaciones($('metEstacion'), { todas: true });
+    opcionesEstaciones($('metFiltroEst'), { todas: true, vacio: 'Todas' });
+    if (!$('metFecha').value) $('metFecha').value = ctx.fechaInput(new Date());
+    await buscarMeteorologia();
+  }
+
+  function limpiarFormMeteorologia() {
+    editMet = null;
+    ['metTemperatura', 'metViento', 'metDireccion', 'metCardinal'].forEach((id) => { $(id).value = ''; });
+    $('metUnidadViento').value = 'm/s';
+    $('btnMetGuardar').textContent = 'Registrar observación';
+    $('btnMetCancelar').classList.add('oculto');
+    $('metMsg').textContent = '';
+  }
+
+  function numeroOpcional(id) {
+    const raw = $(id).value.trim();
+    return raw === '' ? null : Number(raw);
+  }
+
+  async function guardarMeteorologia() {
+    const estacion_id = $('metEstacion').value;
+    const fecha = $('metFecha').value;
+    const temperatura = numeroOpcional('metTemperatura');
+    const viento = numeroOpcional('metViento');
+    const direccion = numeroOpcional('metDireccion');
+    const cardinal = $('metCardinal').value.trim() || null;
+    $('metMsg').textContent = '';
+    if (!estacion_id) return ($('metMsg').textContent = 'Selecciona una estación.');
+    if (!fecha) return ($('metMsg').textContent = 'Selecciona la fecha y hora.');
+    if (temperatura == null && viento == null) {
+      return ($('metMsg').textContent = 'Registra al menos la temperatura o la velocidad del viento.');
+    }
+    if (temperatura != null && (!Number.isFinite(temperatura) || temperatura < -60 || temperatura > 65)) {
+      return ($('metMsg').textContent = 'Temperatura inválida (entre -60 y 65 °C).');
+    }
+    if (viento != null && (!Number.isFinite(viento) || viento < 0 || viento > 200)) {
+      return ($('metMsg').textContent = 'Velocidad del viento inválida (entre 0 y 200).');
+    }
+    if (direccion != null && (!Number.isFinite(direccion) || direccion < 0 || direccion > 360)) {
+      return ($('metMsg').textContent = 'Dirección inválida (entre 0 y 360°).');
+    }
+
+    const datos = {
+      temperatura_c: temperatura,
+      velocidad_viento: viento,
+      unidad_viento: $('metUnidadViento').value,
+      direccion_viento_grados: direccion,
+      direccion_cardinal: cardinal,
+    };
+    const btn = $('btnMetGuardar');
+    btn.disabled = true;
+    const editando = Boolean(editMet);
+    try {
+      if (editando) {
+        await actualizarMeteorologia(editMet.id, datos);
+      } else {
+        await crearMeteorologia({ estacion_id, fecha_hora: new Date(fecha).toISOString(), ...datos });
+      }
+      limpiarFormMeteorologia();
+      $('metMsg').textContent = editando ? 'Observación corregida.' : 'Observación registrada.';
+      setEstado(`Meteorología ${editando ? 'actualizada' : 'registrada'}.`, 'ok');
+      await buscarMeteorologia();
+    } catch (e) {
+      $('metMsg').textContent = e.message;
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function buscarMeteorologia() {
+    $('metListaMsg').textContent = 'Consultando historial…';
+    try {
+      metCache = await listarMeteorologia({
+        estacionId: $('metFiltroEst').value || undefined,
+        limit: 200,
+      });
+      renderMeteorologia();
+      $('metListaMsg').textContent = metCache.length
+        ? `${metCache.length} observación(es).`
+        : 'Sin observaciones registradas.';
+    } catch (e) {
+      metCache = [];
+      renderMeteorologia();
+      $('metListaMsg').textContent = e.message;
+    }
+  }
+
+  function renderMeteorologia() {
+    if (!metCache.length) {
+      $('metLista').innerHTML = '<p class="ayuda">Sin registros para mostrar.</p>';
+      return;
+    }
+    const filas = metCache.map((m) => `
+      <tr>
+        <td>${esc(ctx.fechaBonita ? ctx.fechaBonita(m.fecha) : m.fecha)}</td>
+        <td>${esc(nombreEstacion(m.estacion_id))}</td>
+        <td>${m.temperatura == null ? '—' : `${fmtNumero(m.temperatura, 1)} °C`}</td>
+        <td>${m.viento == null ? '—' : `${fmtNumero(m.viento, 1)} ${esc(m.unidadViento)}`}</td>
+        <td>${esc(m.direccion || (m.direccionGrados != null ? `${fmtNumero(m.direccionGrados, 0)}°` : '—'))}</td>
+        <td class="celda-acciones">
+          <button class="btn mini" type="button" data-accion="met-editar" data-id="${esc(m.id)}">Editar</button>
+          <button class="btn mini peligro" type="button" data-accion="met-eliminar" data-id="${esc(m.id)}">Eliminar</button>
+        </td>
+      </tr>`).join('');
+    $('metLista').innerHTML = `<table class="tabla">
+      <thead><tr><th>Fecha y hora</th><th>Estación</th><th>Temp.</th><th>Viento</th><th>Dirección</th><th></th></tr></thead>
+      <tbody>${filas}</tbody></table>`;
+  }
+
+  function conectarListaMeteorologia() {
+    const cont = $('metLista');
+    if (cont.dataset.listo) return;
+    cont.dataset.listo = '1';
+    cont.addEventListener('click', async (ev) => {
+      const btn = ev.target.closest('button[data-accion]');
+      if (!btn) return;
+      const m = metCache.find((x) => String(x.id) === btn.dataset.id);
+      if (!m) return;
+      if (btn.dataset.accion === 'met-editar') {
+        editMet = m;
+        $('metEstacion').value = m.estacion_id;
+        $('metFecha').value = ctx.fechaInput ? ctx.fechaInput(new Date(m.fecha)) : String(m.fecha).slice(0, 16);
+        $('metTemperatura').value = m.temperatura ?? '';
+        $('metViento').value = m.viento ?? '';
+        $('metUnidadViento').value = m.unidadViento || 'm/s';
+        $('metDireccion').value = m.direccionGrados ?? '';
+        $('metCardinal').value = m.direccion ?? '';
+        $('btnMetGuardar').textContent = 'Guardar cambios';
+        $('btnMetCancelar').classList.remove('oculto');
+        $('metMsg').textContent = `Corrigiendo la observación #${m.id} (la estación y la fecha no cambian).`;
+      } else if (btn.dataset.accion === 'met-eliminar') {
+        if (!confirm(`¿Eliminar la observación del ${m.fecha}?`)) return;
+        try {
+          await eliminarMeteorologia(m.id);
+          $('metMsg').textContent = 'Observación eliminada.';
+          setEstado('Observación meteorológica eliminada.', 'warn');
+          await buscarMeteorologia();
+        } catch (e) {
+          $('metMsg').textContent = e.message;
+        }
+      }
+    });
+  }
+
+  // ---------- Puntos geográficos ----------
+  async function cargarPuntos() {
+    if (!zonasCache.length) zonasCache = await getZonas();
+    opcionesZonas($('ptoZona'));
+    try {
+      puntosCache = await getPuntosGeograficos();
+      renderPuntos();
+      conectarListaPuntos();
+    } catch (e) {
+      $('ptoMsg').textContent = e.message;
+    }
+  }
+
+  function limpiarPunto() {
+    editPto = null;
+    $('ptoFormTitulo').textContent = 'Nuevo punto';
+    ['ptoNombre', 'ptoDescripcion', 'ptoLat', 'ptoLon', 'ptoElev'].forEach((id) => { $(id).value = ''; });
+    $('ptoZona').value = '';
+    $('ptoMsg').textContent = '';
+  }
+
+  function renderPuntos() {
+    if (!puntosCache.length) {
+      $('ptoLista').innerHTML = '<p class="ayuda">No hay puntos registrados.</p>';
+      return;
+    }
+    $('ptoLista').innerHTML = puntosCache.map((p) => `
+      <div class="item-gestion">
+        <div>
+          <strong>${esc(p.nombre)}</strong>
+          <small>${esc(p.descripcion || 'Punto geográfico')}</small>
+          <small>${fmtNumero(p.lat, 5)}, ${fmtNumero(p.lon, 5)} · ${fmtNumero(p.elevacion, 0)} m s.n.m.</small>
+        </div>
+        <div class="fila-acciones">
+          <button class="btn mini" type="button" data-accion="pto-editar" data-id="${esc(p.id)}">Editar</button>
+          <button class="btn mini peligro" type="button" data-accion="pto-eliminar" data-id="${esc(p.id)}">Eliminar</button>
+        </div>
+      </div>`).join('');
+  }
+
+  function conectarListaPuntos() {
+    const cont = $('ptoLista');
+    if (cont.dataset.listo) return;
+    cont.dataset.listo = '1';
+    cont.addEventListener('click', async (ev) => {
+      const btn = ev.target.closest('button[data-accion]');
+      if (!btn) return;
+      const p = puntosCache.find((x) => String(x.id) === btn.dataset.id);
+      if (!p) return;
+      if (btn.dataset.accion === 'pto-editar') {
+        editPto = p;
+        $('ptoFormTitulo').textContent = `Editar ${p.nombre}`;
+        $('ptoNombre').value = p.nombre || '';
+        $('ptoDescripcion').value = p.descripcion || '';
+        $('ptoLat').value = p.lat;
+        $('ptoLon').value = p.lon;
+        $('ptoElev').value = p.elevacion;
+        $('ptoZona').value = p.zona_id || '';
+        $('ptoMsg').textContent = '';
+      } else if (btn.dataset.accion === 'pto-eliminar') {
+        if (!confirm(`¿Eliminar el punto "${p.nombre}"?`)) return;
+        try {
+          await eliminarPunto(p.id);
+          $('ptoMsg').textContent = 'Punto eliminado.';
+          setEstado('Punto geográfico eliminado.', 'warn');
+          await recargarPuntos();
+        } catch (e) {
+          $('ptoMsg').textContent = e.message;
+        }
+      }
+    });
+  }
+
+  async function recargarPuntos() {
+    puntosCache = await getPuntosGeograficos();
+    renderPuntos();
+    if (typeof ctx.recargarPuntos === 'function') await ctx.recargarPuntos();
+  }
+
+  async function guardarPunto() {
+    const nombre = $('ptoNombre').value.trim();
+    const lat = Number($('ptoLat').value);
+    const lon = Number($('ptoLon').value);
+    const elev = Number($('ptoElev').value);
+    $('ptoMsg').textContent = '';
+    if (nombre.length < 1) return ($('ptoMsg').textContent = 'Escribe un nombre para el punto.');
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90) return ($('ptoMsg').textContent = 'Latitud inválida (entre -90 y 90).');
+    if (!Number.isFinite(lon) || lon < -180 || lon > 180) return ($('ptoMsg').textContent = 'Longitud inválida (entre -180 y 180).');
+    if (!Number.isFinite(elev) || elev < -500 || elev > 9000) return ($('ptoMsg').textContent = 'Elevación inválida (entre -500 y 9000 m).');
+
+    const payload = {
+      nombre,
+      descripcion: $('ptoDescripcion').value.trim() || null,
+      latitud: lat,
+      longitud: lon,
+      elevacion_msnm: elev,
+      zona_id: $('ptoZona').value || null,
+    };
+    const btn = $('btnPtoGuardar');
+    btn.disabled = true;
+    const editando = Boolean(editPto);
+    try {
+      if (editando) await actualizarPunto(editPto.id, payload);
+      else await crearPunto(payload);
+      limpiarPunto();
+      await recargarPuntos();
+      $('ptoMsg').textContent = editando ? 'Punto actualizado.' : 'Punto creado.';
+      setEstado('Puntos geográficos actualizados.', 'ok');
+    } catch (e) {
+      $('ptoMsg').textContent = e.message;
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function validarArchivoPuntos(file) {
+    const nombre = String(file.name || '').toLowerCase();
+    if (!/\.(csv|xlsx|xls|geojson|json)$/.test(nombre)) {
+      return 'Formato no admitido. Usa .csv, .xlsx, .xls o .geojson.';
+    }
+    if (!/\.(geojson|json)$/.test(nombre)) return '';
+    try {
+      const data = JSON.parse(await file.text());
+      if (data?.type !== 'FeatureCollection' || !Array.isArray(data.features)) {
+        return 'El GeoJSON debe ser una FeatureCollection.';
+      }
+      if (!data.features.some((f) => f?.geometry?.type === 'Point')) {
+        return 'El GeoJSON no contiene puntos (geometry.type = "Point").';
+      }
+    } catch {
+      return 'No se pudo leer el GeoJSON.';
+    }
+    return '';
+  }
+
+  async function importarArchivoPuntos() {
+    const file = $('ptoArchivo').files?.[0];
+    $('ptoImportMsg').textContent = '';
+    $('ptoImportDetalle').innerHTML = '';
+    if (!file) return ($('ptoImportMsg').textContent = 'Selecciona un archivo CSV, Excel o GeoJSON.');
+    const error = await validarArchivoPuntos(file);
+    if (error) return ($('ptoImportMsg').textContent = error);
+    const btn = $('btnPtoImportar');
+    btn.disabled = true;
+    btn.textContent = 'Importando…';
+    try {
+      const res = await importarPuntos(file);
+      const insertados = Number(res?.insertados || 0);
+      const errores = Array.isArray(res?.errores) ? res.errores : [];
+      $('ptoImportMsg').textContent = `Importación terminada: ${insertados} punto(s), ${errores.length} error(es).`;
+      if (errores.length) {
+        $('ptoImportDetalle').innerHTML = `<strong>Primeros errores:</strong><ul>${errores.slice(0, 12)
+          .map((e) => `<li>Fila ${esc(e.fila)}: ${esc(e.motivo)}</li>`).join('')}</ul>`;
+      }
+      $('ptoArchivo').value = '';
+      setEstado(`Importación: ${insertados} puntos insertados.`, errores.length ? 'warn' : 'ok');
+      await recargarPuntos();
+    } catch (e) {
+      $('ptoImportMsg').textContent = e.message;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Importar archivo';
+    }
+  }
+
+  function elegirEnMapa(destino) {
+    modal.classList.add('oculto');
+    mostrar('2d');
+    setEstado('Haz clic en el mapa para fijar las coordenadas.');
+    mapa.elegirCoordenada((lat, lon) => {
+      if (destino === 'est') {
+        $('estLat').value = lat;
+        $('estLon').value = lon;
+      } else {
+        $('ptoLat').value = lat;
+        $('ptoLon').value = lon;
+      }
+      modal.classList.remove('oculto');
+      setTab(destino === 'est' ? 'estaciones' : 'puntos');
+      setEstado(`Coordenadas seleccionadas: ${lat}, ${lon}`, 'ok');
+    });
   }
 
   // ---------- Zonas ----------
@@ -478,15 +990,19 @@ export function initGestion(ctx) {
         estacionesTodas = lista;
         opcionesEstaciones($('cmpEstacion'));
         opcionesEstaciones($('corEstacion'));
+        opcionesEstaciones($('fecEstacion'));
       }).catch(() => {});
     } else {
       opcionesEstaciones($('cmpEstacion'));
       opcionesEstaciones($('corEstacion'));
+      opcionesEstaciones($('fecEstacion'));
     }
     if (!$('cmpInicio').value) $('cmpInicio').value = haceDiasISO(6);
     if (!$('cmpFin').value) $('cmpFin').value = hoyISO();
     if (!$('corInicio').value) $('corInicio').value = haceDiasISO(6);
     if (!$('corFin').value) $('corFin').value = hoyISO();
+    if (!$('fecA').value) $('fecA').value = haceDiasISO(7);
+    if (!$('fecB').value) $('fecB').value = hoyISO();
   }
 
   async function comparar() {
@@ -544,6 +1060,104 @@ export function initGestion(ctx) {
     } catch (e) {
       $('corMsg').textContent = e.message;
       dibujarDispersion($('corCanvas'), [], {});
+    }
+  }
+
+  // ---------- Comparación de fechas (RF-08) ----------
+  // Convierte una fecha (YYYY-MM-DD) en el rango completo según la unidad:
+  // día completo, semana ISO (lunes-domingo), mes o año.
+  function rangoComparacion(fecha, granularidad) {
+    const [y, m, d] = fecha.split('-').map(Number);
+    const base = new Date(y, m - 1, d);
+    let inicio = new Date(base);
+    let fin = new Date(base);
+    if (granularidad === 'semana') {
+      const dia = (base.getDay() + 6) % 7; // lunes = 0
+      inicio = new Date(y, m - 1, d - dia);
+      fin = new Date(y, m - 1, d - dia + 6);
+    } else if (granularidad === 'mes') {
+      inicio = new Date(y, m - 1, 1);
+      fin = new Date(y, m, 0);
+    } else if (granularidad === 'anio') {
+      inicio = new Date(y, 0, 1);
+      fin = new Date(y, 11, 31);
+    }
+    const iso = (dt) => new Date(dt.getFullYear(), dt.getMonth(), dt.getDate()).toISOString();
+    return {
+      inicio: iso(inicio),
+      fin: new Date(fin.getFullYear(), fin.getMonth(), fin.getDate(), 23, 59, 59).toISOString(),
+    };
+  }
+
+  function resumenSeries(series) {
+    const vals = (series || []).filter((s) => Number.isFinite(Number(s.promedio)));
+    if (!vals.length) return { max: null, prom: null, min: null, n: 0 };
+    const promedios = vals.map((s) => Number(s.promedio));
+    const maximos = vals.map((s) => Number(s.maximo)).filter(Number.isFinite);
+    const minimos = vals.map((s) => Number(s.minimo)).filter(Number.isFinite);
+    return {
+      max: maximos.length ? Math.max(...maximos) : Math.max(...promedios),
+      min: minimos.length ? Math.min(...minimos) : Math.min(...promedios),
+      prom: promedios.reduce((a, b) => a + b, 0) / promedios.length,
+      n: vals.reduce((a, s) => a + Number(s.cantidad || 0), 0),
+    };
+  }
+
+  async function compararFechas() {
+    const a = $('fecA').value;
+    const b = $('fecB').value;
+    const cont = normalizarContaminante($('fecContaminante').value);
+    const granularidad = $('fecGranularidad').value;
+    $('fecMsg').textContent = '';
+    $('fecResumen').innerHTML = '';
+    if (!a || !b) return ($('fecMsg').textContent = 'Selecciona las dos fechas.');
+    if (a === b) return ($('fecMsg').textContent = 'Selecciona dos fechas distintas.');
+    const estacionId = $('fecEstacion').value || undefined;
+    const btn = $('btnCompararFechas');
+    btn.disabled = true;
+    try {
+      const [ra, rb] = await Promise.all([
+        rangoComparacion(a, granularidad),
+        rangoComparacion(b, granularidad),
+      ]);
+      const [da, db] = await Promise.all([
+        compararTemporal({ contaminante: cont, fechaInicio: ra.inicio, fechaFin: ra.fin, granularidad, estacionId }),
+        compararTemporal({ contaminante: cont, fechaInicio: rb.inicio, fechaFin: rb.fin, granularidad, estacionId }),
+      ]);
+      const sa = resumenSeries(da?.series);
+      const sb = resumenSeries(db?.series);
+      const unidad = da?.unidad || unidadDe(cont);
+      if (!sa.n && !sb.n) {
+        $('fecMsg').textContent = 'Sin mediciones para las fechas seleccionadas.';
+        dibujarComparacionFechas($('fecCanvas'), {}, { unidad });
+        return;
+      }
+      dibujarComparacionFechas(
+        $('fecCanvas'),
+        { a: { etiqueta: `A · ${a}`, stats: sa }, b: { etiqueta: `B · ${b}`, stats: sb } },
+        { unidad },
+      );
+      const dif = sa.prom != null && sb.prom != null && sb.prom !== 0
+        ? ((sa.prom - sb.prom) / sb.prom) * 100
+        : null;
+      const fila = (etiqueta, s) => `
+        <div class="resumen-item">
+          <strong>${esc(etiqueta)}</strong>
+          <span>Máx ${fmtNumero(s.max, 2)} · Prom ${fmtNumero(s.prom, 2)} · Mín ${fmtNumero(s.min, 2)} ${esc(unidad)}</span>
+          <small>${s.n} medición(es)</small>
+        </div>`;
+      $('fecResumen').innerHTML = `
+        ${fila(`Fecha A · ${a}`, sa)}
+        ${fila(`Fecha B · ${b}`, sb)}
+        <p class="ayuda">${dif == null
+          ? 'No hay promedio comparable entre ambas fechas.'
+          : `Diferencia de promedios: <b class="${dif > 0 ? 'sube' : dif < 0 ? 'baja' : ''}">${dif > 0 ? '+' : ''}${fmtNumero(dif, 1)}%</b> de A respecto a B.`}</p>`;
+      $('fecMsg').textContent = `${granularidad} · ${unidad}`;
+    } catch (e) {
+      $('fecMsg').textContent = e.message;
+      dibujarComparacionFechas($('fecCanvas'), {}, {});
+    } finally {
+      btn.disabled = false;
     }
   }
 
@@ -722,7 +1336,17 @@ export function initGestion(ctx) {
   $('btnCerrarGestion').addEventListener('click', cerrar);
   modal.addEventListener('click', (ev) => { if (ev.target === modal) cerrar(); });
   document.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape' && !modal.classList.contains('oculto')) cerrar();
+    if (ev.key !== 'Escape') return;
+    if (!modal.classList.contains('oculto')) {
+      cerrar();
+      return;
+    }
+    if (mapa._clickCoordenada) {
+      mapa.cancelarCoordenada();
+      modal.classList.remove('oculto');
+      setTab(tabActiva || 'estaciones');
+      setEstado('Selección de coordenadas cancelada.', 'warn');
+    }
   });
   document.querySelectorAll('#gestion .modal-tabs [data-panel]').forEach((b) => {
     b.addEventListener('click', () => setTab(b.dataset.panel));
@@ -730,9 +1354,28 @@ export function initGestion(ctx) {
 
   $('btnEstGuardar').addEventListener('click', guardarEstacion);
   $('btnEstLimpiar').addEventListener('click', limpiarEstacion);
+  $('btnEstMapa').addEventListener('click', () => elegirEnMapa('est'));
   $('medContaminante').addEventListener('change', actualizarUnidadMedicion);
   $('btnMedGuardar').addEventListener('click', guardarMedicion);
+  $('btnMedCancelar').addEventListener('click', cancelarEdicionMedicion);
   $('btnMedImportar').addEventListener('click', importarArchivoMediciones);
+  $('btnMedBuscar').addEventListener('click', buscarMediciones);
+
+  $('btnMetGuardar').addEventListener('click', guardarMeteorologia);
+  $('btnMetCancelar').addEventListener('click', () => {
+    limpiarFormMeteorologia();
+    $('metMsg').textContent = 'Edición cancelada.';
+  });
+  $('btnMetBuscar').addEventListener('click', buscarMeteorologia);
+
+  $('btnPtoGuardar').addEventListener('click', guardarPunto);
+  $('btnPtoLimpiar').addEventListener('click', limpiarPunto);
+  $('btnPtoMapa').addEventListener('click', () => elegirEnMapa('pto'));
+  $('btnPtoImportar').addEventListener('click', importarArchivoPuntos);
+
+  conectarListaMediciones();
+  conectarListaMeteorologia();
+  conectarListaPuntos();
 
   $('zonaSel').addEventListener('change', () => {
     const z = zonasCache.find((x) => String(x.id) === $('zonaSel').value);
@@ -746,6 +1389,7 @@ export function initGestion(ctx) {
 
   $('btnComparar').addEventListener('click', comparar);
   $('btnCorrelacion').addEventListener('click', correlacion);
+  $('btnCompararFechas').addEventListener('click', compararFechas);
   $('btnUsrGuardar').addEventListener('click', guardarUsuario);
   $('btnUsrLimpiar').addEventListener('click', limpiarUsuario);
 
