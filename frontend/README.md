@@ -16,8 +16,6 @@ en modo demostración con datos de San Cristóbal de las Casas.
 | RF-02.3 – 02.6 Superficie 3D y estaciones | `src/viewer3d.js` | Three.js + OrbitControls, exageración vertical |
 | RF-03.1–03.3 Gestión de estaciones | `src/gestion.js` | Alta/edición y activar/desactivar (según rol) |
 | RF-04.1/04.2/04.9 Mediciones e importación | `src/gestion.js` | Captura manual e importación CSV/Excel |
-| RF-04.7 Consulta y corrección de mediciones | `src/gestion.js` | Tabla filtrable con edición y borrado |
-| RF-05 Meteorología | `src/gestion.js` | Registro e historial con unidad m/s o km/h |
 | RF-05.7 Correlación meteorológica | `src/analytics.js` | Dispersión + r de Pearson |
 | RF-06.3 / 06.4 Escalas de color | `src/colors.js` | 4 niveles alineados a los umbrales del backend |
 | RF-06.7 Interpolación IDW/Kriging | `src/api.js` + `src/interpolation.js` | API primero; IDW local de respaldo |
@@ -25,10 +23,8 @@ en modo demostración con datos de San Cristóbal de las Casas.
 | RF-06.9 Exportar mapa a imagen/PDF | `src/report.js` | PNG con encabezado y PDF A4 |
 | RF-07.4 Zonas críticas | `src/interpolation.js` | Mapa de calor sobre umbral crítico |
 | RF-07.7 / RF-08 Analítica | `src/gestion.js` | Comparativa temporal y variación porcentual |
-| RF-08 Comparación de fechas | `src/analytics.js` | Barras agrupadas para dos fechas |
-| RF-09.1/09.2 Reportes PDF | `src/report.js` | Vista previa y descarga (contaminante, zonas, estación) |
-| RF-10.2/10.3 Usuarios y roles | `src/gestion.js` | CRUD usuarios, umbrales y contraseña propia (admin) |
-| RF-10 Roles por pantalla | `src/main.js` + `src/gestion.js` | Pestañas y Gestión según el rol |
+| RF-09.1/09.2 Reportes PDF | `src/report.js` | Contaminante, zonas críticas y estación (+meteo) |
+| RF-10.2/10.3 Usuarios y roles | `src/gestion.js` | CRUD usuarios y edición de umbrales (admin) |
 
 > Los videos de entrega ya fueron creados; el tema está cerrado y este
 > documento no cubre su grabación. Ver [../ENTREGABLES_VIDEOS.md](../ENTREGABLES_VIDEOS.md).
@@ -39,7 +35,7 @@ en modo demostración con datos de San Cristóbal de las Casas.
 npm install
 cp .env.example .env     # opcional: define VITE_API_URL
 npm run dev              # http://localhost:5173
-npm run test             # 29 pruebas (node:test)
+npm run test             # 22 pruebas (node:test)
 npm run build            # genera /dist
 npm run preview          # sirve /dist localmente
 ```
@@ -78,12 +74,10 @@ Credenciales del mock (cualquier contraseña de 8+ caracteres):
 | `analista@atmosmap.org` | analista_ambiental |
 | `consulta@atmosmap.org` | usuario_consulta |
 
-El mock cubre login/logout/me/cambio de contraseña, estaciones (GET/POST/PUT/PATCH estado),
-zonas (GET/POST/PUT/DELETE), mediciones (GET/POST/PATCH/DELETE/importar), meteorología
-(GET/POST/PATCH/DELETE), puntos geográficos (GET/POST/PATCH/DELETE/importar), usuarios
-(GET/POST/PATCH/DELETE), umbrales (GET/PATCH), DEM (GET/subir), interpolación, zonas
-críticas, comparativa y correlación meteorológica. El estado es en memoria (se reinicia al
-detener el proceso).
+El mock cubre login/logout/me, estaciones (GET/POST/PUT/PATCH estado), zonas
+(GET/POST/PUT/DELETE), mediciones (GET/POST/importar), usuarios (GET/POST/PATCH/DELETE),
+umbrales (GET/PATCH), DEM (GET/subir), interpolación, zonas críticas, comparativa y
+correlación meteorológica. El estado es en memoria (se reinicia al detener el proceso).
 
 > `mock-api/` es solo para desarrollo/pruebas; no entra al build de producción.
 
